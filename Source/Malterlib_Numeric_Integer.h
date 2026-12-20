@@ -198,12 +198,12 @@ namespace NMib
 	constexpr NTraits::TCSmallerType<tf_CInt> fg_GetUpper(tf_CInt const &_Integer) noexcept;
 
 	template <typename tf_CUpper, typename tf_CLower>
-	constexpr typename NNumeric::TCInt<tf_CUpper, tf_CLower>::CLower const &fg_GetLower(NNumeric::TCInt<tf_CUpper, tf_CLower> const &_Integer) noexcept;
+	constexpr typename NNumeric::TCInt<tf_CUpper, tf_CLower>::CLower const &fg_GetLower(DMibReturnsPart() NNumeric::TCInt<tf_CUpper, tf_CLower> const &_Integer) noexcept;
 	template <typename tf_CUpper, typename tf_CLower>
-	constexpr typename NNumeric::TCInt<tf_CUpper, tf_CLower>::CUpper const &fg_GetUpper(NNumeric::TCInt<tf_CUpper, tf_CLower> const &_Integer) noexcept;
+	constexpr typename NNumeric::TCInt<tf_CUpper, tf_CLower>::CUpper const &fg_GetUpper(DMibReturnsPart() NNumeric::TCInt<tf_CUpper, tf_CLower> const &_Integer) noexcept;
 
 	template <typename tf_CInteger>
-	NTraits::TCUnsigned<tf_CInteger> &fg_Unsigned(tf_CInteger &_Integer);
+	NTraits::TCUnsigned<tf_CInteger> &fg_Unsigned(DMibReturnsPart() tf_CInteger &_Integer);
 	template <typename tf_CInteger>
 	NTraits::TCSigned<tf_CInteger> &fg_Signed(tf_CInteger &_Integer);
 }
