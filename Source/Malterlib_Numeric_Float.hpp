@@ -805,9 +805,6 @@ namespace NMib::NNumeric
 			Mantissa = 0;
 		}
 
-		// For now lets round to nearest
-
-		constexpr CDoubleUnsignedInteger c_MaxMantissa = (CDoubleUnsignedInteger(1) << ((aint)(mc_MantissaBits + 1))) - 1;
 		if (ToShift > 0)
 		{
 			// Adding the low retained bit breaks an exact tie in favor of the even mantissa.
@@ -817,16 +814,11 @@ namespace NMib::NNumeric
 			if (ShiftedOut + (Mantissa & CDoubleUnsignedInteger(1)) > Half)
 			{
 				++Mantissa;
-				if (Mantissa > c_MaxMantissa)
-				{
-					Mantissa >>= 1;
+
+				// A carry out of the stored fraction advances the exponent even at the transitions from subnormal
+				// to normal and from the largest finite value to infinity.
+				if ((Mantissa & c_MinExpectedMantissa) == CDoubleUnsignedInteger(0))
 					++Exponent;
-					if (Exponent >= c_MaxExponent)
-					{
-						Exponent = c_MaxExponent;
-						Mantissa = 0;
-					}
-				}
 			}
 		}
 

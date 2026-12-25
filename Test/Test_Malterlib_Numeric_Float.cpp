@@ -84,6 +84,12 @@ namespace
 		};
 
 		template <typename t_CFloat>
+		struct TCRoundUp
+		{
+			void operator () ();
+		};
+
+		template <typename t_CFloat>
 		struct TCInvalid
 		{
 			void operator () ();
@@ -349,6 +355,63 @@ namespace
 			DMibExpectTrue(One - AboveQuarter == BelowOne);
 			DMibExpectTrue(One - ThreeEighths == BelowOne);
 			DMibExpectTrue(One - Half == BelowOne);
+		}
+	}
+
+	template <typename t_CFloat>
+	void CFloat_Tests::TCRoundUp<t_CFloat>::operator () ()
+	{
+		using CInteger = typename t_CFloat::CInteger;
+
+		CInteger const LastBit(1);
+		CInteger const AllBits = (LastBit << t_CFloat::mc_MantissaBits) - LastBit;
+		CInteger const LargestExponentBits = (LastBit << t_CFloat::mc_ExponentBits) - CInteger(2);
+
+		auto fValue = [](CInteger const &_ExponentBits, CInteger const &_Mantissa)
+			{
+				t_CFloat Value;
+				Value.f_SetAllBits(0, _ExponentBits, _Mantissa);
+
+				return Value;
+			}
+		;
+
+		t_CFloat const Half = t_CFloat::fs_Half();
+		t_CFloat const One = t_CFloat::fs_One();
+		t_CFloat const Two = t_CFloat::fs_Two();
+
+		t_CFloat const LargestDenormal = fValue(CInteger(0), AllBits);
+		t_CFloat const Smallest = fValue(CInteger(1), CInteger(0));
+
+		// Halving this value lands exactly halfway between the largest subnormal and the smallest normal.
+		t_CFloat const BelowTwiceSmallest = fValue(CInteger(1), AllBits);
+
+		DMibExpectTrue(BelowTwiceSmallest * Half == Smallest);
+		DMibExpectTrue(BelowTwiceSmallest / Two == Smallest);
+		DMibExpectTrue(-BelowTwiceSmallest / Two == -Smallest);
+		DMibExpectTrue(Smallest * fValue(t_CFloat::fs_GetExponentBits(CInteger(-1)), AllBits) == Smallest);
+		DMibExpectTrue(fValue(CInteger(1), AllBits - LastBit) / Two == LargestDenormal);
+
+		t_CFloat const Largest = fValue(LargestExponentBits, AllBits);
+		t_CFloat const AboveOne = fValue(t_CFloat::fs_GetExponentBits(CInteger(0)), LastBit);
+
+		DMibExpectTrue(Largest * One == Largest);
+
+		DMibExpectTrue(fValue(LargestExponentBits, AllBits - LastBit) * AboveOne == t_CFloat::fs_Inf());
+		DMibExpectTrue(-fValue(LargestExponentBits, AllBits - LastBit) * AboveOne == t_CFloat::fs_NegInf());
+		DMibExpectTrue(fValue(LargestExponentBits, AllBits - CInteger(2)) * AboveOne == Largest);
+
+		// For spacing u above 1, the significands multiply to (2 - 2 * Steps * u) * (1 + Steps * u) = 2 - 2 * Steps^2 * u^2.
+		// Choose Steps so the product exceeds 2 - u but stays below the overflow threshold of 2 - u / 2.
+		if constexpr (t_CFloat::mc_MantissaBits >= 6)
+		{
+			constexpr bool c_bOdd = t_CFloat::mc_MantissaBits % 2 != 0;
+			CInteger const Steps = CInteger(c_bOdd ? 3 : 5) << ((t_CFloat::mc_MantissaBits - (c_bOdd ? 5 : 6)) / 2);
+			t_CFloat const Left = fValue(LargestExponentBits, AllBits + LastBit - Steps - Steps);
+			t_CFloat const Right = fValue(t_CFloat::fs_GetExponentBits(CInteger(0)), Steps);
+
+			DMibExpectTrue(Left * Right == Largest);
+			DMibExpectTrue(-Left * Right == -Largest);
 		}
 	}
 
@@ -1990,6 +2053,42 @@ namespace
 
 			fCheck("32 bits", NMib::NNumeric::TCFloat<0, 8, 24, 0>());
 			fCheck("64 bits", NMib::NNumeric::TCFloat<0, 11, 53, 0>());
+		};
+		DMibTestSuite("Round Up")
+		{
+			fs_TestAll<TCRoundUp>();
+
+			auto fCheckConversion = []<typename tf_CFrom, typename tf_CTo>(NMib::NStr::CStr const &_Desc, tf_CFrom _From, tf_CTo _Smallest)
+				{
+					DMibTestPath("Conversion " + _Desc);
+					using CFromInteger = typename tf_CFrom::CInteger;
+					using CToInteger = typename tf_CTo::CInteger;
+
+					constexpr aint c_MaxExponent = (aint(1) << (tf_CTo::mc_ExponentBits - 1)) - 1;
+					CFromInteger const AllBits = (CFromInteger(1) << tf_CFrom::mc_MantissaBits) - CFromInteger(1);
+
+					_Smallest.f_SetAllBits(0, CToInteger(1), CToInteger(0));
+
+					_From.f_SetAllBits(0, tf_CFrom::fs_GetExponentBits(CFromInteger(-c_MaxExponent)), AllBits);
+
+					DMibExpectTrue(tf_CTo(_From) == _Smallest);
+					DMibExpectTrue(tf_CTo(-_From) == -_Smallest);
+
+					_From.f_SetAllBits(0, tf_CFrom::fs_GetExponentBits(CFromInteger(0)), AllBits);
+
+					DMibExpectTrue(tf_CTo(_From) == tf_CTo::fs_Two());
+
+					_From.f_SetAllBits(0, tf_CFrom::fs_GetExponentBits(CFromInteger(c_MaxExponent)), AllBits);
+
+					DMibExpectTrue(tf_CTo(_From) == tf_CTo::fs_Inf());
+				}
+			;
+
+			fCheckConversion("fp64 to fp32", fp64(), fp32());
+			fCheckConversion("fp64 to fp32Emu", fp64(), CIEEEFloat32Emu());
+			fCheckConversion("fp64 to fp16", fp64(), fp16());
+			fCheckConversion("fp128 to fp64", fp128(), fp64());
+			fCheckConversion("fp128 to fp64Emu", fp128(), CIEEEFloat64Emu());
 		};
 		DMibTestSuite("Multiply")
 		{
