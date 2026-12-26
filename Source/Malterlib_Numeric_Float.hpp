@@ -2127,11 +2127,46 @@ namespace NMib::NNumeric
 		)
 		const noexcept
 	{
-		if (f_IsNan() || _Other.f_IsNan())
-			return false;
+		static constexpr CUnsignedInteger c_ExponentMask = fg_PowerOfTwoMinusOne<CUnsignedInteger>(mc_ExponentBits) << aint(mc_ExponentBitPos);
+		static constexpr CUnsignedInteger c_MantissaEnd = CUnsignedInteger(1) << aint(mc_MantissaBits);
+		static constexpr CUnsignedInteger c_MantissaMask = c_MantissaEnd - CUnsignedInteger(1);
 
-		CInteger Sign0 = f_GetSignBits();
-		CInteger Sign1 = _Other.f_GetSignBits();
+		CUnsignedInteger const Bits0 = fp_GetMaskedIntegerData();
+		CUnsignedInteger const Bits1 = _Other.fp_GetMaskedIntegerData();
+		CUnsignedInteger const ExponentBits0 = Bits0 & c_ExponentMask;
+		CUnsignedInteger const ExponentBits1 = Bits1 & c_ExponentMask;
+
+		if (ExponentBits0 == c_ExponentMask || ExponentBits1 == c_ExponentMask)
+			return Bits0 == Bits1 && (Bits0 & c_MantissaMask) == CUnsignedInteger(0); // Only identical infinities compare equal
+		if (Bits0 == Bits1)
+			return true;
+
+		// For normal values, compare encodings directly to avoid unpacking and aligning wide mantissas.
+		if (_nMantissaBits <= umint(mc_MantissaBits) && ExponentBits0 != CUnsignedInteger(0) && ExponentBits1 != CUnsignedInteger(0))
+		{
+			CUnsignedInteger const &LargerBits = Bits0 > Bits1 ? Bits0 : Bits1;
+			CUnsignedInteger Diff = LargerBits - (Bits0 > Bits1 ? Bits1 : Bits0);
+
+			if constexpr (mc_UnusedBits != 0)
+			{
+				if (ExponentBits0 != ExponentBits1)
+					Diff -= c_MantissaEnd;
+			}
+
+			// Opposite signs and gaps of two or more exponents already exceed the tolerance.
+			if (Diff >= c_MantissaEnd)
+				return false;
+
+			// Across an exponent boundary each step on the larger side counts twice in units of the smaller side.
+			if (ExponentBits0 != ExponentBits1)
+				Diff += LargerBits & c_MantissaMask;
+
+			if (_nMantissaBits < 64)
+				return Diff < fg_Convert<CUnsignedInteger>(uint64(1) << _nMantissaBits);
+			else
+				return Diff < (CUnsignedInteger(1) << aint(_nMantissaBits));
+		}
+
 		CInteger Exponent0;
 		CInteger Exponent1;
 		CInteger Mantissa0;
@@ -2139,44 +2174,38 @@ namespace NMib::NNumeric
 		f_GetNormalized(Exponent0, Mantissa0);
 		_Other.f_GetNormalized(Exponent1, Mantissa1);
 
-		if (Sign0 != Sign1)
-		{
-			if (Mantissa0 == 0 && Mantissa1 == 0 && Exponent0 == Exponent1)
-				return false;
-		}
-		if (Exponent0 != Exponent1)
-		{
-			if (Exponent0 < Exponent1)
-			{
-				auto Diff = Exponent1 - Exponent0;
-				if (Diff > CInteger(_nMantissaBits))
-					return false;
-				Mantissa1 <<= aint(Diff);
-			}
-			else
-			{
-				auto Diff = Exponent0 - Exponent1;
-				if (Diff > CInteger(_nMantissaBits))
-					return false;
-				Mantissa0 <<= aint(Diff);
-			}
-		}
-		if (Mantissa0 > Mantissa1)
-		{
-			auto Diff = (Mantissa0 - Mantissa1);
-			auto Allowed = CInteger(1) << _nMantissaBits;
-			if (Diff >= Allowed)
-				return false;
-		}
-		else if (Mantissa0 < Mantissa1)
-		{
-			auto Diff = (Mantissa1 - Mantissa0);
-			auto Allowed = CInteger(1) << _nMantissaBits;
-			if (Diff >= Allowed)
-				return false;
-		}
+		if (f_GetSignBits() != _Other.f_GetSignBits())
+			return Mantissa0 == 0 && Mantissa1 == 0;
 
-		return true;
+		bool const bFirstLarger = Exponent0 > Exponent1;
+		CInteger const &LargerExponent = bFirstLarger ? Exponent0 : Exponent1;
+		CInteger const &SmallerExponent = bFirstLarger ? Exponent1 : Exponent0;
+
+		// Compare in units of the smaller exponent. Reject gaps beyond the tolerance or the space available
+		// to align the larger mantissa, even when the caller allows a wider difference.
+		constexpr umint c_nMaxShift = sizeof(CDoubleUnsignedInteger) * 8 - (mc_MantissaBits + 1);
+		CInteger const Diff = LargerExponent - SmallerExponent;
+
+		if (Diff > fg_Convert<CInteger>(aint(fg_Min(_nMantissaBits, c_nMaxShift))))
+			return false;
+
+		aint const nShift = fg_Convert<aint>(Diff);
+		auto fIsWithinAllowed = [&]<typename tf_CAligned>(tf_CAligned _Larger, tf_CAligned const &_Smaller) -> bool
+			{
+				_Larger <<= nShift;
+				tf_CAligned const AlignedDiff = _Larger > _Smaller ? _Larger - _Smaller : _Smaller - _Larger;
+
+				return _nMantissaBits >= sizeof(tf_CAligned) * 8 || AlignedDiff < (tf_CAligned(1) << aint(_nMantissaBits));
+			}
+		;
+
+		CInteger const &LargerMantissa = bFirstLarger ? Mantissa0 : Mantissa1;
+		CInteger const &SmallerMantissa = bFirstLarger ? Mantissa1 : Mantissa0;
+
+		if (nShift <= aint(sizeof(CUnsignedInteger) * 8) - (mc_MantissaBits + 1))
+			return fIsWithinAllowed(fg_Convert<CUnsignedInteger>(LargerMantissa), fg_Convert<CUnsignedInteger>(SmallerMantissa));
+		else
+			return fIsWithinAllowed(fg_Convert<CDoubleUnsignedInteger>(LargerMantissa), fg_Convert<CDoubleUnsignedInteger>(SmallerMantissa));
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>

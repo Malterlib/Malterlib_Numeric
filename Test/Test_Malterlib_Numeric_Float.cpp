@@ -2401,6 +2401,142 @@ namespace
 				DMibExpect(fp32::fs_Two().f_Log(NaN).f_GetAsInteger(), ==, Bits | 0x400000);
 			}
 		};
+		DMibTestSuite("Almost Equal")
+		{
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float)
+				{
+					DMibTestPath(_Desc);
+
+					tf_CFloat const Zero = tf_CFloat::fs_Zero();
+					tf_CFloat const One = tf_CFloat::fs_One();
+					tf_CFloat const Epsilon = tf_CFloat::fs_Epsilon();
+					tf_CFloat const Infinity = tf_CFloat::fs_Inf();
+					tf_CFloat const Smallest = tf_CFloat::fs_SmallestDenormal();
+
+					DMibExpectTrue(Zero.f_AlmostEqual(-Zero, 0));
+					DMibExpectTrue((-Zero).f_AlmostEqual(Zero, 0));
+					DMibExpectFalse(One.f_AlmostEqual(-One));
+					DMibExpectFalse((-One).f_AlmostEqual(One, 0));
+					DMibExpectFalse(Infinity.f_AlmostEqual(-Infinity));
+					DMibExpectFalse(Smallest.f_AlmostEqual(-Smallest));
+					DMibExpectFalse(Smallest.f_AlmostEqual(-Zero));
+
+					DMibExpectTrue(One.f_AlmostEqual(One, 0));
+					DMibExpectTrue((-One).f_AlmostEqual(-One, 0));
+					DMibExpectTrue(One.f_AlmostEqual(One + Epsilon));
+					DMibExpectTrue((One + Epsilon).f_AlmostEqual(One));
+					DMibExpectFalse(One.f_AlmostEqual(One + Epsilon, 0));
+					DMibExpectFalse(One.f_AlmostEqual(One + Epsilon + Epsilon));
+					DMibExpectTrue(One.f_AlmostEqual(One + Epsilon + Epsilon, 2));
+					DMibExpectFalse(One.f_AlmostEqual(One - Epsilon));
+					DMibExpectTrue((One - Epsilon).f_AlmostEqual(One, 2));
+					DMibExpectFalse(One.f_AlmostEqual(tf_CFloat::fs_Two()));
+
+					using CInteger = typename tf_CFloat::CInteger;
+					tf_CFloat BelowOne = One;
+					BelowOne.f_SetAllBits(One.f_GetSignBits(), One.f_GetExponentBits() - CInteger(1), CInteger((CInteger(1) << aint(tf_CFloat::mc_MantissaBits)) - CInteger(1)));
+
+					DMibExpectTrue(One.f_AlmostEqual(BelowOne));
+					DMibExpectTrue(BelowOne.f_AlmostEqual(One));
+					DMibExpectFalse(One.f_AlmostEqual(BelowOne, 0));
+					DMibExpectFalse(tf_CFloat::fs_Two().f_AlmostEqual(BelowOne));
+
+					umint const nMantissaBits = tf_CFloat::mc_MantissaBits;
+					tf_CFloat const Two = tf_CFloat::fs_Two();
+					tf_CFloat const Four = Two + Two;
+
+					DMibExpectFalse(One.f_AlmostEqual(Two, nMantissaBits));
+					DMibExpectTrue(One.f_AlmostEqual(Two, nMantissaBits + 1));
+					DMibExpectTrue(Two.f_AlmostEqual(BelowOne + BelowOne, nMantissaBits));
+					DMibExpectTrue(One.f_AlmostEqual(Two - Epsilon, nMantissaBits));
+
+					// Just above a power of two, each step adds two units at the smaller exponent.
+					tf_CFloat const OneAndHalf(fp64(1.5));
+
+					DMibExpectFalse(OneAndHalf.f_AlmostEqual(BelowOne, nMantissaBits));
+					DMibExpectFalse(BelowOne.f_AlmostEqual(OneAndHalf, nMantissaBits));
+					DMibExpectTrue(OneAndHalf.f_AlmostEqual(BelowOne, nMantissaBits + 1));
+					DMibExpectTrue((OneAndHalf - Epsilon).f_AlmostEqual(BelowOne, nMantissaBits));
+					DMibExpectTrue(BelowOne.f_AlmostEqual(OneAndHalf - Epsilon, nMantissaBits));
+					DMibExpectTrue((One + Epsilon).f_AlmostEqual(BelowOne, 2));
+					DMibExpectFalse((One + Epsilon).f_AlmostEqual(One - Epsilon, 2));
+
+					DMibExpectFalse(One.f_AlmostEqual(Four, nMantissaBits));
+					DMibExpectFalse(One.f_AlmostEqual(Four, nMantissaBits + 1));
+					DMibExpectTrue(One.f_AlmostEqual(Four, nMantissaBits + 2));
+					DMibExpectFalse(tf_CFloat::fs_LimitMax().f_AlmostEqual(-tf_CFloat::fs_Smallest(), nMantissaBits));
+					DMibExpectFalse(One.f_AlmostEqual(-One, nMantissaBits + 2));
+
+					DMibExpectFalse(Zero.f_AlmostEqual(Smallest));
+					DMibExpectFalse(Infinity.f_AlmostEqual(Zero));
+					DMibExpectTrue(Infinity.f_AlmostEqual(Infinity, 0));
+					DMibExpectTrue((-Infinity).f_AlmostEqual(-Infinity, 0));
+					DMibExpectFalse(Infinity.f_AlmostEqual(tf_CFloat::fs_LimitMax()));
+					DMibExpectFalse(tf_CFloat::fs_LimitMax().f_AlmostEqual(Infinity, 1000));
+					DMibExpectFalse(tf_CFloat::fs_QNan().f_AlmostEqual(tf_CFloat::fs_QNan()));
+				}
+			;
+
+			fCheck("fp32", fp32());
+			fCheck("fp32Emu", CIEEEFloat32Emu());
+			fCheck("fp64", fp64());
+			fCheck("fp64Emu", CIEEEFloat64Emu());
+			fCheck("fp80", fp80());
+			fCheck("fp128", fp128());
+			fCheck("fp256", fp256());
+			fCheck("fp512", fp512());
+			fCheck("Unused bit", NMib::NNumeric::TCFloat<1, 8, 22, 0>());
+
+			auto fCheckLarge = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float)
+				{
+					DMibTestPath("Large " + _Desc);
+					tf_CFloat const One = tf_CFloat::fs_One();
+					tf_CFloat const Large(fp64(0x1p10));
+					tf_CFloat const Farthest(fp64(0x1p40));
+					tf_CFloat const NeedsAllBits(fp64(0x1.8p40));
+					tf_CFloat const TooFar(fp64(0x1p41));
+
+					DMibExpectFalse(One.f_AlmostEqual(Large, 32));
+					DMibExpectTrue(One.f_AlmostEqual(Large, 33));
+					DMibExpectTrue(Large.f_AlmostEqual(One, 40));
+					DMibExpectFalse(One.f_AlmostEqual(Farthest, 62));
+					DMibExpectTrue(One.f_AlmostEqual(Farthest, 63));
+					DMibExpectTrue(One.f_AlmostEqual(Farthest, 64));
+					DMibExpectTrue(One.f_AlmostEqual(Farthest, 1000));
+					DMibExpectFalse(One.f_AlmostEqual(NeedsAllBits, 63));
+					DMibExpectTrue(One.f_AlmostEqual(NeedsAllBits, 64));
+					DMibExpectTrue(One.f_AlmostEqual(NeedsAllBits, 1000));
+					DMibExpectFalse(One.f_AlmostEqual(TooFar, 1000));
+				}
+			;
+
+			fCheckLarge("fp32", fp32());
+			fCheckLarge("fp32Emu", CIEEEFloat32Emu());
+
+			// The exponent gap between zero and the largest finite value fits in int64. The gap to infinity would overflow.
+			using CLargeExponent = NMib::NNumeric::TCFloat<0, 63, 1, 0>;
+
+			DMibExpectFalse(CLargeExponent::fs_LimitMax().f_AlmostEqual(CLargeExponent::fs_Zero()));
+			DMibExpectFalse(CLargeExponent::fs_Zero().f_AlmostEqual(CLargeExponent::fs_LimitMax(), 1000));
+
+			DMibExpectFalse(CLargeExponent::fs_Inf().f_AlmostEqual(CLargeExponent::fs_Zero()));
+			DMibExpectFalse(CLargeExponent::fs_Zero().f_AlmostEqual(CLargeExponent::fs_Inf()));
+			DMibExpectFalse(CLargeExponent::fs_Inf().f_AlmostEqual(CLargeExponent::fs_Zero(), 2));
+			DMibExpectFalse(CLargeExponent::fs_Zero().f_AlmostEqual(CLargeExponent::fs_Inf(), 2));
+
+			// Alignment can use the sign bit of the 32-bit integer.
+			using CLargeMantissa = NMib::NNumeric::TCFloat<0, 2, 30, 0>;
+
+			DMibExpectFalse(CLargeMantissa::fs_Two().f_AlmostEqual(CLargeMantissa::fs_One()));
+			DMibExpectFalse(CLargeMantissa::fs_One().f_AlmostEqual(CLargeMantissa::fs_Two(), 30));
+			DMibExpectTrue(CLargeMantissa::fs_One().f_AlmostEqual(CLargeMantissa::fs_Two(), 31));
+			DMibExpectTrue(CLargeMantissa::fs_One().f_AlmostEqual(CLargeMantissa::fs_Two(), 1000));
+
+			// A larger gap requires more than 32 bits even with unsigned arithmetic.
+			DMibExpectFalse(CLargeMantissa::fs_Two().f_AlmostEqual(CLargeMantissa::fs_Half(), 31));
+			DMibExpectTrue(CLargeMantissa::fs_Two().f_AlmostEqual(CLargeMantissa::fs_Half(), 32));
+			DMibExpectTrue(CLargeMantissa::fs_Half().f_AlmostEqual(CLargeMantissa::fs_Two(), 32));
+		};
 		DMibTestSuite("Floor And Ceil")
 		{
 			// The spacing between consecutive values reaches 1 at exponent mc_MantissaBits.
