@@ -2098,6 +2098,45 @@ namespace
 		{
 			fs_TestAll<TCDivide>();
 		};
+		DMibTestSuite("Divide Rounding")
+		{
+			// Each exact quotient has magnitude just below the midpoint between adjacent representable magnitudes.
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Dividend, uint64 _DividendBits, uint64 _DivisorBits, uint64 _ExpectedBits)
+				{
+					DMibTestPath(_Desc);
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					_Dividend.f_SetAsInteger(CUnsignedInteger(_DividendBits));
+
+					tf_CFloat Divisor;
+					Divisor.f_SetAsInteger(CUnsignedInteger(_DivisorBits));
+
+					DMibExpect(uint64((_Dividend / Divisor).f_GetAsInteger()), ==, _ExpectedBits);
+				}
+			;
+
+			auto fCheckFp32 = [&](NMib::NStr::CStr const &_Desc, uint32 _DividendBits, uint32 _DivisorBits, uint32 _ExpectedBits)
+				{
+					fCheck("fp32 " + _Desc, fp32(), _DividendBits, _DivisorBits, _ExpectedBits);
+					fCheck("fp32Emu " + _Desc, CIEEEFloat32Emu(), _DividendBits, _DivisorBits, _ExpectedBits);
+				}
+			;
+
+			fCheckFp32("Normal", 0x07900010, 0x00400002, 0x4710000b);
+			fCheckFp32("Denormal", 0x2fffff6f, 0xf0ffffff, 0x8007fffb);
+			fCheckFp32("LargeDenormal", 0x08fffffd, 0x487fffff, 0x003fffff);
+
+			auto fCheckFp64 = [&](NMib::NStr::CStr const &_Desc, uint64 _DividendBits, uint64 _DivisorBits, uint64 _ExpectedBits)
+				{
+					fCheck("fp64 " + _Desc, fp64(), _DividendBits, _DivisorBits, _ExpectedBits);
+					fCheck("fp64Emu " + _Desc, CIEEEFloat64Emu(), _DividendBits, _DivisorBits, _ExpectedBits);
+				}
+			;
+
+			fCheckFp64("Small", 0x77b9000000000800, 0x7fe0000000000008, 0x37c90000000007f3);
+			fCheckFp64("Large", 0x625ffdffffffffff, 0x2550000002001000, 0x7cfffdfffc002001);
+			fCheckFp64("Negative", 0x1bdbffffdf7fffff, 0x8000000200000040, 0xdcebffffdc000003);
+		};
 #if !defined(DCompiler_MSVC_Workaround) && !defined(DCompiler_clang_cl) && !defined(DPlatformFamily_Linux)
 		DMibTestCategory("Compare Emulate")
 		{

@@ -1421,12 +1421,14 @@ namespace NMib::NNumeric
 		CDoubleUnsignedInteger NewMantissa = (Mantissa0 / Mantissa1);
 
 		CDoubleUnsignedInteger CheckRounding = NewMantissa * Mantissa1;
+
 		if (CheckRounding < Mantissa0)
-			NewMantissa += CDoubleUnsignedInteger(1);
+			NewMantissa |= CDoubleUnsignedInteger(1); // Adding 1 could carry into the rounding bit and create a false tie
 
 		umint nBitsLeft = (mc_StorageBits * 2 - 1) - mc_MantissaBits;
 
 		f_SetAllRound(Sign, Exponent, NewMantissa, (aint)(nBitsLeft - mc_MantissaBits));
+
 		return *this;
 	}
 
