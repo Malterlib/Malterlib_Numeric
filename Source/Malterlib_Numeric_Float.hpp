@@ -1775,63 +1775,91 @@ namespace NMib::NNumeric
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Log(TCFloat const &_Base) const
 		-> TCFloat
 	{
-		if (f_GetSignBits())
+		// Comparing the masked encodings with those of 1 and infinity avoids unpacking wide operands for special cases.
+		static constexpr CUnsignedInteger c_UnusedBits = mc_UnusedBits != 0 ? CUnsignedInteger(1) << aint(mc_UnusedBitPos) : CUnsignedInteger(0);
+		static constexpr CUnsignedInteger c_One = (fg_PowerOfTwoMinusOne<CUnsignedInteger>(mc_ExponentBits - 1) << aint(mc_ExponentBitPos)) | c_UnusedBits;
+		static constexpr CUnsignedInteger c_Infinity = (fg_PowerOfTwoMinusOne<CUnsignedInteger>(mc_ExponentBits) << aint(mc_ExponentBitPos)) | c_UnusedBits;
+		static constexpr CUnsignedInteger c_Quiet = CUnsignedInteger(1) << aint(mc_MantissaBits - 1);
+		static constexpr CUnsignedInteger c_NaN = c_Infinity | c_Quiet;
+		static constexpr CUnsignedInteger c_Sign = mc_SignBits != 0 ? CUnsignedInteger(1) << aint(mc_SignBitPos) : CUnsignedInteger(0);
+		static constexpr CUnsignedInteger c_NegativeInfinity = c_Infinity | c_Sign;
+
+		enum class ELogarithm
 		{
-			if (*this == fs_Zero())
-				return fs_NegInf();
-			else
-				return fs_NegQNan();
-		}
-		if (f_IsNan())
+			mc_Zero
+			, mc_Finite
+			, mc_Infinite
+			, mc_Undefined
+			, mc_NaN
+		};
+
+		// The comparisons assume sign values of 0 or 1. Formats with an explicit integer bit must set it when the exponent field is nonzero.
+		auto fClassify = [](CUnsignedInteger const &_Bits, bool &o_bNegative) -> ELogarithm
+			{
+				o_bNegative = true;
+
+				if (mc_SignBits != 0 && _Bits >= c_Sign)
+				{
+					if (_Bits == c_Sign)
+						return ELogarithm::mc_Infinite;
+					else
+						return _Bits > c_NegativeInfinity ? ELogarithm::mc_NaN : ELogarithm::mc_Undefined;
+				}
+
+				auto const Order = _Bits <=> c_One;
+
+				if (Order < 0)
+					return _Bits == CUnsignedInteger(0) ? ELogarithm::mc_Infinite : ELogarithm::mc_Finite;
+
+				o_bNegative = false;
+
+				if (Order == 0)
+					return ELogarithm::mc_Zero;
+
+				auto const InfinityOrder = _Bits <=> c_Infinity;
+
+				if (InfinityOrder < 0)
+					return ELogarithm::mc_Finite;
+				else
+					return InfinityOrder == 0 ? ELogarithm::mc_Infinite : ELogarithm::mc_NaN;
+			}
+		;
+
+		CUnsignedInteger const Bits = fp_GetMaskedIntegerData();
+		CUnsignedInteger const BaseBits = _Base.fp_GetMaskedIntegerData();
+		bool bNegative;
+		bool bBaseNegative;
+		ELogarithm const Logarithm = fClassify(Bits, bNegative);
+		ELogarithm const BaseLogarithm = fClassify(BaseBits, bBaseNegative);
+
+		if (Logarithm == ELogarithm::mc_Finite && BaseLogarithm == ELogarithm::mc_Finite)
 		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
+			CInternalFloat Temp = *this;
+			CInternalFloat TempLog = _Base;
+
+			TempLog.f_Log2();
+
+			Temp.f_Log2();
+
+			Temp.f_Div(TempLog);
+
+			return Temp.f_GetFloat();
 		}
-		if (_Base == fs_Zero())
-		{
-			if (_Base.f_GetSignBits())
-				return fs_Zero();
-			else
-				return -fs_Zero();
-		}
-		if (*this == fs_One())
-			return fs_Zero();
-		CInternalFloat Temp = *this;
-		if (Temp.m_Mantissa == 0)
-			return fs_NegInf();
-		if (Temp.m_Sign)
-			return fs_NegQNan();
-		if (f_IsInfinity())
-			return fs_Inf();
 
-		if (_Base.f_GetSignBits())
-			return fs_NegQNan();
-		if (_Base.f_IsNan())
-		{
-			if (_Base.f_GetSignBits())
-				return _Base.fs_NegQNan();
-			else
-				return _Base.fs_QNan();
-		}
-		if (_Base == fs_One())
-			return fs_Inf();
-		CInternalFloat TempLog = _Base;
-		if (TempLog.m_Mantissa == 0)
-			return fs_QNan();
-		if (TempLog.m_Sign)
-			return fs_Zero();
-		if (_Base.f_IsInfinity())
-			return fs_Zero();
+		TCFloat Ret;
 
-		TempLog.f_Log2();
+		if (Logarithm == ELogarithm::mc_NaN)
+			Ret.fp_SetIntegerData(Bits | c_Quiet);
+		else if (BaseLogarithm == ELogarithm::mc_NaN)
+			Ret.fp_SetIntegerData(BaseBits | c_Quiet);
+		else if (Logarithm == ELogarithm::mc_Undefined || BaseLogarithm == ELogarithm::mc_Undefined || Logarithm == BaseLogarithm)
+			Ret.fp_SetIntegerData(c_NaN); // Both 0/0 and infinity/infinity are indeterminate
+		else if (Logarithm > BaseLogarithm)
+			Ret.fp_SetIntegerData(bNegative != bBaseNegative ? c_NegativeInfinity : c_Infinity);
+		else
+			Ret.fp_SetIntegerData(bNegative != bBaseNegative ? c_Sign : CUnsignedInteger(0));
 
-		Temp.f_Log2();
-
-		Temp.f_Div(TempLog);
-
-		return Temp.f_GetFloat();
+		return Ret;
 	}
 
 	/************************************************************************************************\

@@ -2338,6 +2338,69 @@ namespace
 			DMibExpectTrue(fp128::fs_FromInt(Lowest).f_ToInt() == fp128::CInteger(Lowest));
 			DMibExpectTrue(fp128::fs_FromInt(Lowest + 1).f_ToInt() == fp128::CInteger(Lowest + 1));
 		};
+		DMibTestSuite("Special Logarithm")
+		{
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float)
+				{
+					DMibTestPath(_Desc);
+
+					pfp32 const Values[] =
+						{
+							std::numeric_limits<pfp32>::quiet_NaN()
+							, -2.0f
+							, -0.0f
+							, 0.0f
+							, 0.5f
+							, 1.0f
+							, 2.0f
+							, std::numeric_limits<pfp32>::infinity()
+						}
+					;
+
+					for (pfp32 Base : Values)
+					{
+						DMibTestPath("Base " + NMib::NStr::CStr::fs_ToStr(fp32(Base)));
+
+						for (pfp32 Value : Values)
+						{
+							DMibTestPath(NMib::NStr::CStr::fs_ToStr(fp32(Value)));
+							fp32 const Expected = fp32(Value).f_Log(fp32(Base));
+							tf_CFloat const Result = tf_CFloat(fp32(Value)).f_Log(tf_CFloat(fp32(Base)));
+
+							DMibExpect(Result.f_IsNan(), ==, Expected.f_IsNan());
+
+							if (!Expected.f_IsNan())
+								DMibExpectTrue(Result.f_GetAsInteger() == tf_CFloat(Expected).f_GetAsInteger());
+						}
+					}
+				}
+			;
+
+			fCheck("fp8Emu", CIEEEFloat8Emu());
+			fCheck("fp32Emu", CIEEEFloat32Emu());
+			fCheck("fp64Emu", CIEEEFloat64Emu());
+			fCheck("fp128", fp128());
+			fCheck("fp80Emu", CIEEEFloat80Emu());
+#ifdef DMibPCanDo_fp80
+			fCheck("fp80", fp80());
+#endif
+
+			for (auto &[pName, Bits] : gc_PayloadNaNs)
+			{
+				DMibTestPath(pName);
+
+				fp32 NaN;
+				NaN.f_SetAsInteger(Bits);
+				CIEEEFloat32Emu EmulatedNaN;
+				EmulatedNaN.f_SetAsInteger(Bits);
+				CIEEEFloat32Emu const EmulatedTwo = CIEEEFloat32Emu::fs_Two();
+
+				DMibExpect(EmulatedNaN.f_Log(EmulatedTwo).f_GetAsInteger(), ==, Bits | 0x400000);
+				DMibExpect(EmulatedTwo.f_Log(EmulatedNaN).f_GetAsInteger(), ==, Bits | 0x400000);
+				DMibExpect(NaN.f_Log(fp32::fs_Two()).f_GetAsInteger(), ==, Bits | 0x400000);
+				DMibExpect(fp32::fs_Two().f_Log(NaN).f_GetAsInteger(), ==, Bits | 0x400000);
+			}
+		};
 		DMibTestSuite("Floor And Ceil")
 		{
 			// The spacing between consecutive values reaches 1 at exponent mc_MantissaBits.
