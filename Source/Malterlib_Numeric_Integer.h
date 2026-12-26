@@ -13,6 +13,13 @@ namespace NMib::NNumeric::NPrivate
 	{
 		static CDummy ms_Dummy;
 	};
+
+	template <typename tf_CInteger>
+	constexpr inline_small void fg_GetDigits(tf_CInteger const &_Value, uint32 *o_pDigits);
+	template <typename tf_CInteger>
+	constexpr inline_small void fg_SetDigits(tf_CInteger &o_Value, uint32 const *_pDigits);
+	template <bool tf_bRemainder, umint tf_nDigits>
+	constexpr void fg_DivideDigits(uint32 (&o_Dividend)[tf_nDigits + 1], uint32 (&o_Divisor)[tf_nDigits], uint32 (&o_Quotient)[tf_nDigits]);
 }
 
 namespace NMib::NNumeric
@@ -150,7 +157,16 @@ namespace NMib::NNumeric
 #endif
 
 	private:
+		using CUnsignedInt = TCInt<NTraits::TCUnsigned<t_CUpper>, t_CLower>;
+
 		constexpr inline_small void fp_SignExtendUpper();
+		constexpr inline_small void fp_AddUpper(t_CUpper const &_Value);
+		constexpr inline_small void fp_SubtractUpper(t_CUpper const &_Value);
+		constexpr CUnsignedInt fp_GetUnsigned() const;
+		constexpr CUnsignedInt fp_GetMagnitude() const;
+		constexpr void fp_SetUnsigned(CUnsignedInt const &_Value);
+		template <bool tf_bRemainder>
+		constexpr void fp_DivideUnsigned(TCInt const &_Divisor);
 	};
 
 	template <typename t_CUpper, typename t_CLower>

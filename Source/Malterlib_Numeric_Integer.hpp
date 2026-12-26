@@ -3,6 +3,174 @@
 
 #pragma once
 
+namespace NMib::NNumeric::NPrivate
+{
+	// Write one 32-bit digit per 32 value bits, least significant first. A partial high digit needs its own slot.
+	template <typename tf_CInteger>
+	constexpr inline_small void fg_GetDigits(tf_CInteger const &_Value, uint32 *o_pDigits)
+	{
+		if constexpr
+		(
+			requires
+			{
+				requires tf_CInteger::mc_LowerBits % 32 == 0;
+			}
+		)
+		{
+			fg_GetDigits(_Value.m_Lower, o_pDigits);
+			fg_GetDigits(_Value.m_Upper, o_pDigits + tf_CInteger::mc_LowerBits / 32);
+		}
+		else
+		{
+			for (uaint iBit = 0; iBit < uaint(NMib::NPrivate::gc_nBits<tf_CInteger>); iBit += 32)
+				o_pDigits[iBit / 32] = uint32(_Value >> iBit);
+		}
+	}
+
+	// Read the least significant digit first in the layout produced by fg_GetDigits.
+	template <typename tf_CInteger>
+	constexpr inline_small void fg_SetDigits(tf_CInteger &o_Value, uint32 const *_pDigits)
+	{
+		if constexpr
+		(
+			requires
+			{
+				requires tf_CInteger::mc_LowerBits % 32 == 0;
+			}
+		)
+		{
+			fg_SetDigits(o_Value.m_Lower, _pDigits);
+			fg_SetDigits(o_Value.m_Upper, _pDigits + tf_CInteger::mc_LowerBits / 32);
+		}
+		else
+		{
+			o_Value = tf_CInteger(0);
+
+			for (uaint iBit = 0; iBit < uaint(NMib::NPrivate::gc_nBits<tf_CInteger>); iBit += 32)
+				o_Value = tf_CInteger(o_Value | (tf_CInteger(_pDigits[iBit / 32]) << iBit));
+		}
+	}
+
+	// Knuth's Algorithm D (The Art of Computer Programming, vol. 2), with the least significant 32-bit digit first.
+	// The divisor must be nonzero and o_Dividend[tf_nDigits] must be zero. Both input arrays may be overwritten.
+	// With tf_bRemainder, leave the remainder in o_Dividend and ignore o_Quotient. Otherwise o_Quotient must be zero on entry.
+	template <bool tf_bRemainder, umint tf_nDigits>
+	constexpr void fg_DivideDigits(uint32 (&o_Dividend)[tf_nDigits + 1], uint32 (&o_Divisor)[tf_nDigits], uint32 (&o_Quotient)[tf_nDigits])
+	{
+		umint nDivisor = tf_nDigits;
+
+		while (nDivisor > 1 && o_Divisor[nDivisor - 1] == 0)
+			--nDivisor;
+
+		umint nDividend = tf_nDigits;
+
+		while (nDividend > 0 && o_Dividend[nDividend - 1] == 0)
+			--nDividend;
+
+		if (nDividend < nDivisor)
+			return;
+
+		if (nDivisor == 1)
+		{
+			uint32 const Divisor = o_Divisor[0];
+			uint64 Remainder = 0;
+
+			for (umint iDigit = nDividend; iDigit > 0; --iDigit)
+			{
+				uint64 const Value = (Remainder << 32) | o_Dividend[iDigit - 1];
+				uint64 const Quotient = Value / Divisor;
+				Remainder = Value - Quotient * Divisor;
+				o_Dividend[iDigit - 1] = 0;
+
+				if constexpr (!tf_bRemainder)
+					o_Quotient[iDigit - 1] = uint32(Quotient);
+			}
+
+			o_Dividend[0] = uint32(Remainder);
+
+			return;
+		}
+
+		// Normalizing the divisor bounds the overestimate of each quotient digit by two.
+		uint32 const nShift = uint32(31 - fg_GetHighestBitSet(o_Divisor[nDivisor - 1]));
+		auto fShiftUp = [&](uint32 *o_pDigits, umint _nDigits)
+			{
+				uint64 Carry = 0;
+
+				for (umint iDigit = 0; iDigit < _nDigits; ++iDigit)
+				{
+					Carry |= uint64(o_pDigits[iDigit]) << nShift;
+					o_pDigits[iDigit] = uint32(Carry);
+					Carry >>= 32;
+				}
+			}
+		;
+
+		fShiftUp(o_Divisor, nDivisor);
+		fShiftUp(o_Dividend, nDividend + 1);
+
+		uint64 const Highest = o_Divisor[nDivisor - 1];
+		uint64 const SecondHighest = o_Divisor[nDivisor - 2];
+
+		for (umint iQuotient = nDividend - nDivisor + 1; iQuotient > 0; --iQuotient)
+		{
+			uint32 *pDividend = o_Dividend + (iQuotient - 1);
+
+			// The next divisor digit can rule out an estimate before the full multiply and subtract.
+			uint64 const HighDividend = (uint64(pDividend[nDivisor]) << 32) | pDividend[nDivisor - 1];
+			uint64 Digit = HighDividend / Highest;
+			uint64 Rest = HighDividend - Digit * Highest;
+
+			while (Digit > 0xffffffff || Digit * SecondHighest > ((Rest << 32) | pDividend[nDivisor - 2]))
+			{
+				--Digit;
+				Rest += Highest;
+
+				if (Rest > 0xffffffff)
+					break;
+			}
+
+			uint64 Borrow = 0;
+
+			for (umint iDigit = 0; iDigit < nDivisor; ++iDigit)
+			{
+				uint64 const Product = Digit * o_Divisor[iDigit] + Borrow;
+				uint32 const Low = uint32(Product);
+				Borrow = (Product >> 32) + (pDividend[iDigit] < Low ? 1 : 0);
+				pDividend[iDigit] -= Low;
+			}
+
+			bool const bTooLarge = pDividend[nDivisor] < Borrow;
+			pDividend[nDivisor] -= uint32(Borrow);
+
+			// A borrow means the estimate was still one too large. Restore one divisor to the partial remainder.
+			if (bTooLarge)
+			{
+				--Digit;
+				uint64 Carry = 0;
+
+				for (umint iDigit = 0; iDigit < nDivisor; ++iDigit)
+				{
+					Carry += uint64(pDividend[iDigit]) + o_Divisor[iDigit];
+					pDividend[iDigit] = uint32(Carry);
+					Carry >>= 32;
+				}
+
+				pDividend[nDivisor] += uint32(Carry);
+			}
+
+			if constexpr (!tf_bRemainder)
+				o_Quotient[iQuotient - 1] = uint32(Digit);
+		}
+
+		if constexpr (tf_bRemainder)
+		{
+			for (umint iDigit = 0; iDigit < nDivisor; ++iDigit)
+				o_Dividend[iDigit] = uint32(((uint64(o_Dividend[iDigit + 1]) << 32) | o_Dividend[iDigit]) >> nShift);
+		}
+	}
+}
+
 namespace NMib::NNumeric
 {
 	template <typename t_CUpper, typename t_CLower>
@@ -262,6 +430,49 @@ namespace NMib::NNumeric
 		return (m_Upper != mc_UpperZero || m_Lower != mc_LowerZero) || (_Value.m_Upper != mc_UpperZero || _Value.m_Lower != mc_LowerZero);
 	}
 
+	// The upper sum can overflow before the carry brings it back into range.
+	template <typename t_CUpper, typename t_CLower>
+	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_AddUpper(t_CUpper const &_Value)
+	{
+		if constexpr (mc_bIsSigned && !NMib::NPrivate::gc_bIsTCInt<t_CUpper>)
+			m_Upper = t_CUpper(NTraits::TCUnsigned<t_CUpper>(m_Upper) + NTraits::TCUnsigned<t_CUpper>(_Value));
+		else
+			m_Upper += _Value;
+	}
+
+	// The upper difference can overflow before the borrow brings it back into range.
+	template <typename t_CUpper, typename t_CLower>
+	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_SubtractUpper(t_CUpper const &_Value)
+	{
+		if constexpr (mc_bIsSigned && !NMib::NPrivate::gc_bIsTCInt<t_CUpper>)
+			m_Upper = t_CUpper(NTraits::TCUnsigned<t_CUpper>(m_Upper) - NTraits::TCUnsigned<t_CUpper>(_Value));
+		else
+			m_Upper -= _Value;
+	}
+
+	// Preserve the bit pattern for multiplication. Division needs the unsigned magnitude instead.
+	template <typename t_CUpper, typename t_CLower>
+	constexpr auto TCInt<t_CUpper, t_CLower>::fp_GetUnsigned() const -> CUnsignedInt
+	{
+		return CUnsignedInt(NTraits::TCUnsigned<t_CUpper>(m_Upper), m_Lower);
+	}
+
+	template <typename t_CUpper, typename t_CLower>
+	constexpr void TCInt<t_CUpper, t_CLower>::fp_SetUnsigned(CUnsignedInt const &_Value)
+	{
+		m_Upper = t_CUpper(_Value.m_Upper);
+		m_Lower = _Value.m_Lower;
+	}
+
+	template <typename t_CUpper, typename t_CLower>
+	constexpr auto TCInt<t_CUpper, t_CLower>::fp_GetMagnitude() const -> CUnsignedInt
+	{
+		if (m_Upper < mc_UpperZero)
+			return CUnsignedInt(0) - fp_GetUnsigned();
+		else
+			return fp_GetUnsigned();
+	}
+
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator += (TCInt const &_Value) -> TCInt &
 	{
@@ -269,39 +480,22 @@ namespace NMib::NNumeric
 		t_CLower Lower1 = _Value.m_Lower;
 		m_Lower = Lower0 + Lower1;
 
-		m_Upper += _Value.m_Upper;
+		fp_AddUpper(_Value.m_Upper);
 
 		constexpr t_CLower c_HalfLower = (t_CLower(1) << (aint)(mc_LowerLastBit));
 		constexpr t_CLower c_BelowHalfMask = ((t_CLower(1) << (aint)(mc_LowerLastBit)) - t_CLower(1));
 		if (Lower0 >= c_HalfLower)
 		{
 			if (Lower1 >= c_HalfLower)
-				m_Upper += 1;
+				fp_AddUpper(mc_UpperOne);
 			else if (((Lower0 & c_BelowHalfMask) + (Lower1 & c_BelowHalfMask)) >= c_HalfLower)
-				m_Upper += 1;
+				fp_AddUpper(mc_UpperOne);
 		}
 		else if (Lower1 >= c_HalfLower)
 		{
 			if (((Lower0 & c_BelowHalfMask) + (Lower1 & c_BelowHalfMask)) >= c_HalfLower)
-				m_Upper += 1;
+				fp_AddUpper(mc_UpperOne);
 		}
-
-		/*
-		static const t_CLower And0 = (t_CLower(1) << ELowerLastBit);
-		static const t_CLower And1 = ((t_CLower(1) << ELowerLastBit) - t_CLower(1));
-
-		if ((((((Lower0 ^ Lower1) & ((Lower0 & And1) + (Lower1 & And1))) | (Lower0 & Lower1)) & And0)) != 0)
-		{
-			m_Upper += _Value.m_Upper;
-			m_Upper += 1;
-		}
-		else
-			m_Upper += _Value.m_Upper;*/
-
-		// m_Upper += _Value.m_Upper + ((((((Lower0 ^ Lower1) & ((Lower0 & And1) + (Lower1 & And1))) | (Lower0 & Lower1)) & And0)) >> ELowerLastBit);
-
-		// m_Upper += _Value.m_Upper + ((((((Lower0 ^ Lower1) & ((Lower0 & ((t_CLower(1) << ELowerLastBit) - t_CLower(1)))
-		// 	+ (Lower1 & ((t_CLower(1) << ELowerLastBit) - t_CLower(1))))) | (Lower0 & Lower1)) & (t_CLower(1) << ELowerLastBit))) >> ELowerLastBit);
 
 		return *this;
 	}
@@ -316,9 +510,10 @@ namespace NMib::NNumeric
 #else
 		m_Lower -= Lower1;
 #endif
-		m_Upper -= _Value.m_Upper;
+		fp_SubtractUpper(_Value.m_Upper);
+
 		if (Lower1 > Lower0)
-			m_Upper -= 1;
+			fp_SubtractUpper(mc_UpperOne);
 
 		return *this;
 	}
@@ -328,15 +523,9 @@ namespace NMib::NNumeric
 	{
 		if constexpr (mc_bIsSigned)
 		{
-			// Unsigned multiplication gives the same low bits without negating the minimum signed value.
-			using CUnsignedInt = NTraits::TCUnsigned<TCInt>;
-			using CUnsignedUpper = typename CUnsignedInt::CUpper;
-
-			CUnsignedInt Result(CUnsignedUpper(m_Upper), m_Lower);
-			Result *= CUnsignedInt(CUnsignedUpper(_Value.m_Upper), _Value.m_Lower);
-
-			m_Upper = t_CUpper(Result.m_Upper);
-			m_Lower = Result.m_Lower;
+			CUnsignedInt Result = fp_GetUnsigned();
+			Result *= _Value.fp_GetUnsigned();
+			fp_SetUnsigned(Result);
 
 			return *this;
 		}
@@ -395,56 +584,40 @@ namespace NMib::NNumeric
 		return false;
 	}
 
+	// For unsigned operands and a nonzero divisor, replace this value with the quotient or, if tf_bRemainder is set, the remainder.
+	template <typename t_CUpper, typename t_CLower>
+	template <bool tf_bRemainder>
+	constexpr void TCInt<t_CUpper, t_CLower>::fp_DivideUnsigned(TCInt const &_Divisor)
+	{
+		constexpr umint c_nDigits = (mc_AllBits + 31) / 32;
+		uint32 Dividend[c_nDigits + 1] = {};
+		uint32 Divisor[c_nDigits] = {};
+		uint32 Quotient[c_nDigits] = {};
+
+		NPrivate::fg_GetDigits(*this, Dividend);
+		NPrivate::fg_GetDigits(_Divisor, Divisor);
+
+		NPrivate::fg_DivideDigits<tf_bRemainder>(Dividend, Divisor, Quotient);
+
+		NPrivate::fg_SetDigits(*this, tf_bRemainder ? Dividend : Quotient);
+	}
+
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator /= (TCInt const &_Value) -> TCInt &
 	{
-		bool bSigned = false;
-		TCInt Val0 = *this;
-		TCInt Val1 = _Value;
-		if (NTraits::cIsSigned<t_CUpper> && Val0 < CConstants::mc_Zero)
+		if constexpr (mc_bIsSigned)
 		{
-			Val0 = -Val0;
-			if (Val1 < CConstants::mc_Zero)
-				Val1 = -Val1;
-			else
-				bSigned = true;
-		}
-		else if (NTraits::cIsSigned<t_CUpper> && Val1 < CConstants::mc_Zero)
-		{
-			Val1 = -Val1;
-			bSigned = true;
-		}
+			CUnsignedInt Quotient = fp_GetMagnitude();
 
-		// Do dumb divide
-		TCInt Result = Val0;
-		TCInt Remainder = CConstants::mc_Zero;
-		t_CUpper UppestBit = mc_UpperOne << (mc_UpperBits - 1);
-		int iBit = 0;
-		for (; iBit < (mc_LowerBits + mc_UpperBits); ++iBit)
-		{
-			if ((Result.m_Upper & UppestBit) != mc_UpperZero)
-				break;
-			Result <<= 1;
+			Quotient /= _Value.fp_GetMagnitude();
+
+			if ((m_Upper < mc_UpperZero) != (_Value.m_Upper < mc_UpperZero))
+				Quotient = CUnsignedInt(0) - Quotient;
+
+			fp_SetUnsigned(Quotient);
 		}
-
-		for (; iBit < (mc_LowerBits + mc_UpperBits); ++iBit)
-		{
-			Remainder <<= 1;
-			if ((Result.m_Upper & UppestBit) != mc_UpperZero)
-				Remainder.m_Lower |= mc_LowerOne;
-			Result <<= 1;
-
-			if (Remainder >= Val1)
-			{
-				Remainder -= Val1;
-				++Result;
-			}
-		}
-
-		if (NTraits::cIsSigned<t_CUpper> && bSigned)
-			*this = -Result;
 		else
-			*this = Result;
+			fp_DivideUnsigned<false>(_Value);
 
 		return *this;
 	}
@@ -452,48 +625,19 @@ namespace NMib::NNumeric
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator %= (TCInt const &_Value) -> TCInt &
 	{
-		bool bSigned = false;
-		TCInt Val0 = *this;
-		TCInt Val1 = _Value;
-		if (NTraits::cIsSigned<t_CUpper> && Val0 < CConstants::mc_Zero)
+		if constexpr (mc_bIsSigned)
 		{
-			Val0 = -Val0;
-			bSigned = true;
+			CUnsignedInt Remainder = fp_GetMagnitude();
+
+			Remainder %= _Value.fp_GetMagnitude();
+
+			if (m_Upper < mc_UpperZero)
+				Remainder = CUnsignedInt(0) - Remainder;
+
+			fp_SetUnsigned(Remainder);
 		}
-
-		if (NTraits::cIsSigned<t_CUpper> && Val1 < CConstants::mc_Zero)
-			Val1 = -Val1;
-
-		// Do dumb divide
-		TCInt Result = Val0;
-		TCInt Remainder = CConstants::mc_Zero;
-		t_CUpper UppestBit = mc_UpperOne << (mc_UpperBits - 1);
-		int iBit = 0;
-		for (; iBit < (mc_LowerBits + mc_UpperBits); ++iBit)
-		{
-			if ((Result.m_Upper & UppestBit) != mc_UpperZero)
-				break;
-			Result <<= 1;
-		}
-
-		for (; iBit < (mc_LowerBits + mc_UpperBits); ++iBit)
-		{
-			Remainder <<= 1;
-			if ((Result.m_Upper & UppestBit) != mc_UpperZero)
-				Remainder.m_Lower |= mc_LowerOne;
-			Result <<= 1;
-
-			if (Remainder >= Val1)
-			{
-				Remainder -= Val1;
-				++Result;
-			}
-		}
-
-		if (NTraits::cIsSigned<t_CUpper> && bSigned)
-			*this = -Remainder;
 		else
-			*this = Remainder;
+			fp_DivideUnsigned<true>(_Value);
 
 		return *this;
 	}

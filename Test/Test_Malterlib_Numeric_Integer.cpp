@@ -26,6 +26,26 @@ static_assert(int80(-3) * int80(5) == int80(-15));
 static_assert(int160(-3) * int160(-5) == int160(15));
 static_assert((int192(-1) << 100) * (int192(1) << 60) == (int192(-1) << 160));
 
+constexpr int128 gc_LowestInt128 = NMib::TCLimitsInt<int128>::mc_Min;
+constexpr int128 gc_LargestInt128 = NMib::TCLimitsInt<int128>::mc_Max;
+constexpr uint128 gc_LargestUInt128 = NMib::TCLimitsInt<uint128>::mc_Max;
+constexpr int256 gc_LowestInt256 = NMib::TCLimitsInt<int256>::mc_Min;
+
+static_assert(int256(gc_LowestInt128, gc_LargestUInt128) + int256(int128(-1), uint128(1)) == gc_LowestInt256);
+static_assert(int256(gc_LargestInt128, uint128(0)) - int256(int128(-1), uint128(1)) == NMib::TCLimitsInt<int256>::mc_Max);
+static_assert(gc_LowestInt256 / int256(1) == gc_LowestInt256);
+static_assert(gc_LowestInt256 / int256(2) == -(int256(1) << 254));
+static_assert(gc_LowestInt256 / int256(-2) == int256(1) << 254);
+static_assert(int256(1) / gc_LowestInt256 == int256(0));
+static_assert(gc_LowestInt256 / gc_LowestInt256 == int256(1));
+static_assert(gc_LowestInt256 % int256(3) == int256(-2));
+static_assert(int256(5) % gc_LowestInt256 == int256(5));
+static_assert(int256(-7) / int256(2) == int256(-3) && int256(-7) % int256(2) == int256(-1));
+static_assert(int256(7) / int256(-2) == int256(-3) && int256(7) % int256(-2) == int256(1));
+static_assert(int80(-7) / int80(-2) == int80(3) && int80(-7) % int80(-2) == int80(-1));
+static_assert(NMib::TCLimitsInt<int160>::mc_Min / int160(1) == NMib::TCLimitsInt<int160>::mc_Min);
+static_assert(uint256(gc_LargestUInt128, gc_LargestUInt128) / uint256(uint128(1) << 127, uint128(0)) == uint256(1));
+
 // Eight-byte alignment gives the lower part 32 padding bits.
 using CNestedPadded = TCInt<int128, TCInt<uint64, uint32>>;
 static_assert(CNestedPadded::mc_LowerBits == 96);
@@ -509,6 +529,103 @@ namespace
 		DMibTestSuite("Subtration")
 		{
 			this->f_TestAll<TCSubtration>();
+		};
+
+		DMibTestSuite("Division")
+		{
+			auto fCheck = []<typename tf_CInteger, typename tf_CWide>(NMib::NStr::CStr const &_Desc, tf_CInteger _Integer, tf_CWide _Wide)
+				{
+					DMibTestPath(_Desc);
+					using CValue = tf_CInteger;
+					static_assert(tf_CWide::mc_bIsSigned && tf_CWide::mc_AllBits > CValue::mc_AllBits * 2);
+					CValue const Zero(0);
+					CValue const One(1);
+					constexpr aint c_nBits = CValue::mc_AllBits;
+					constexpr aint c_iLastBit = CValue::mc_bIsSigned ? c_nBits - 2 : c_nBits - 1;
+
+					NMib::NContainer::TCVector<CValue> Values;
+
+					for (aint iBit : {aint(1), aint(2), aint(31), aint(32), aint(33), aint(63), aint(64), aint(65), c_nBits / 2, c_iLastBit - 1, c_iLastBit})
+					{
+						CValue const Power = One << uaint(iBit);
+						Values.f_Insert(Power - One);
+						Values.f_Insert(Power);
+						Values.f_Insert(Power + One);
+						Values.f_Insert(Power + (Power >> 1));
+					}
+
+					// Dividing the first value by the second leaves the estimate one too high even after the second-digit check.
+					if constexpr (c_nBits >= 128)
+					{
+						Values.f_Insert((CValue(0x7fffffff) << uaint(96)) + (CValue(0x80000000u) << uaint(64)));
+						Values.f_Insert((CValue(0x80000000u) << uaint(64)) + One);
+					}
+
+					CValue Mixed = One;
+
+					for (aint nBits = 40; nBits < c_iLastBit; nBits += 24)
+					{
+						Mixed = Mixed * CValue(0x9e3779b97f4a7c15) + CValue(0x7f4a7c15);
+						Values.f_Insert(Mixed & ((One << uaint(nBits)) - One));
+					}
+
+					umint nWrong = 0;
+					auto fDivide = [&](CValue const &_Dividend, CValue const &_Divisor)
+						{
+							// Verify the division identity in a wider type so wraparound cannot hide a wrong quotient or remainder.
+							tf_CWide const WideZero(0);
+							tf_CWide const Dividend(_Dividend);
+							tf_CWide const Divisor(_Divisor);
+							tf_CWide const Quotient(_Dividend / _Divisor);
+							tf_CWide const Remainder(_Dividend % _Divisor);
+
+							auto fMagnitude = [&](tf_CWide const &_Value)
+								{
+									return _Value < WideZero ? WideZero - _Value : _Value;
+								}
+							;
+
+							bool const bNegative = (_Dividend < Zero) != (_Divisor < Zero);
+							bool const bExact = Quotient * Divisor + Remainder == Dividend;
+							bool const bQuotientCorrect = fMagnitude(Quotient) <= fMagnitude(Dividend) && (Quotient == WideZero || (Quotient < WideZero) == bNegative);
+							bool const bRemainderSign = Remainder == WideZero || (Remainder < WideZero) == (Dividend < WideZero);
+
+							if (!bExact || !bQuotientCorrect || !bRemainderSign || fMagnitude(Remainder) >= fMagnitude(Divisor))
+								++nWrong;
+						}
+					;
+
+					for (CValue const &Divisor : Values)
+					{
+						fDivide(Zero, Divisor);
+
+						for (CValue const &Dividend : Values)
+						{
+							fDivide(Dividend, Divisor);
+
+							if constexpr (CValue::mc_bIsSigned)
+							{
+								fDivide(Zero - Dividend, Divisor);
+								fDivide(Dividend, Zero - Divisor);
+								fDivide(Zero - Dividend, Zero - Divisor);
+							}
+						}
+					}
+
+					DMibExpect(nWrong, ==, umint(0));
+				}
+			;
+
+			fCheck("int96", int96(), int256());
+			fCheck("uint96", uint96(), int256());
+			fCheck("Emulated int128", TCInt<int64, uint64>(), int512());
+			fCheck("Emulated uint128", TCInt<uint64, uint64>(), int512());
+			fCheck("int160", int160(), int512());
+			fCheck("uint160", uint160(), int512());
+			fCheck("int256", int256(), int1024());
+			fCheck("uint256", uint256(), int1024());
+			fCheck("int1024", int1024(), int4096());
+			fCheck("uint1024", uint1024(), int4096());
 		};
 
 		DMibTestSuite("Limits")
