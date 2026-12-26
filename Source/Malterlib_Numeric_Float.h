@@ -232,7 +232,7 @@ namespace NMib::NNumeric
 		DMibFloatInlineS CImplicitFloat &f_GetImplicit()
 			requires (mc_bIsBuiltIn)
 		;
-		DMibFloatInlineS CImplicitFloat const &f_GetImplicit() const
+		DMibReturnsPart() DMibFloatInlineS CImplicitFloat const &f_GetImplicit() const
 			requires (mc_bIsBuiltIn)
 		;
 		DMibFloatInlineS TCFloat &operator = (TCFloat const &_Value) = default;
@@ -277,7 +277,7 @@ namespace NMib::NNumeric
 		constexpr DMibFloatInlineS t_CImplicitFloat &f_Get() noexcept
 			requires (mc_bIsBuiltIn)
 		;
-		constexpr DMibFloatInlineS t_CImplicitFloat const &f_Get() const noexcept
+		DMibReturnsPart() constexpr DMibFloatInlineS t_CImplicitFloat const &f_Get() const noexcept
 			requires (mc_bIsBuiltIn)
 		;
 		constexpr DMibFloatInlineS TCFloat &operator = (t_CImplicitFloat const &_Value) noexcept

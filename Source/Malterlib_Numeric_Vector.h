@@ -47,7 +47,7 @@ namespace NMib::NNumeric
 		constexpr TCVec &operator = (TCVec const &_Src) noexcept = default;
 		constexpr TCVec &operator = (TCVec &&_Src) noexcept = default;
 
-		constexpr inline_small CType const &operator [] (umint _iOpr) const;
+		DMibReturnsPart() constexpr inline_small CType const &operator [] (umint _iOpr) const;
 		constexpr inline_small CType &operator [] (umint _iOpr);
 
 		template <typename tf_CType, umint tf_nDim>
