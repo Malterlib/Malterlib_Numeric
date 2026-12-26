@@ -2,6 +2,39 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 using namespace NMib::NNumeric;
+
+// Constant evaluation rejects out-of-range shifts and signed overflow in individual parts.
+static_assert((TCInt<int64, uint32>(-1) >> 95) == TCInt<int64, uint32>(-1));
+static_assert(((TCInt<int64, uint32>(1) << 90) >> 90) == TCInt<int64, uint32>(1));
+static_assert(((TCInt<int64, uint32>(1) << 90) >> 91) == TCInt<int64, uint32>(0));
+static_assert(((TCInt<int64, uint32>(1) << 90) >> 127) == TCInt<int64, uint32>(0));
+static_assert(int256(TCInt<int64, uint32>(-1)) == int256(-1));
+static_assert(int256(TCInt<int64, uint32>(1) << 90) == int256(1) << 90);
+static_assert((TCInt<int64, uint32>(-1) >> uaint(-1)) == TCInt<int64, uint32>(-1));
+static_assert((TCInt<int64, uint32>(1) >> uaint(-1)) == TCInt<int64, uint32>(0));
+static_assert((TCInt<int64, uint32>(1) << uaint(-1)) == TCInt<int64, uint32>(0));
+static_assert((int256(-1) >> 256) == int256(-1));
+static_assert((uint256(1) << 256) == uint256(0));
+
+static_assert(NMib::TCLimitsInt<uint80>::mc_Max * NMib::TCLimitsInt<uint80>::mc_Max == uint80(1));
+static_assert(NMib::TCLimitsInt<uint160>::mc_Max * NMib::TCLimitsInt<uint160>::mc_Max == uint160(1));
+static_assert(NMib::TCLimitsInt<uint256>::mc_Max * NMib::TCLimitsInt<uint256>::mc_Max == uint256(1));
+static_assert(NMib::TCLimitsInt<int256>::mc_Min * int256(0) == int256(0));
+static_assert(NMib::TCLimitsInt<int256>::mc_Min * int256(1) == NMib::TCLimitsInt<int256>::mc_Min);
+static_assert((-(int96(1) << 94)) * int96(2) == NMib::TCLimitsInt<int96>::mc_Min);
+static_assert(int80(-3) * int80(5) == int80(-15));
+static_assert(int160(-3) * int160(-5) == int160(15));
+static_assert((int192(-1) << 100) * (int192(1) << 60) == (int192(-1) << 160));
+
+// Eight-byte alignment gives the lower part 32 padding bits.
+using CNestedPadded = TCInt<int128, TCInt<uint64, uint32>>;
+static_assert(CNestedPadded::mc_LowerBits == 96);
+static_assert((((CNestedPadded(1) << 100) - CNestedPadded(1)) >> 95) == CNestedPadded(31));
+static_assert(((CNestedPadded(1) << 196) >> 196) == CNestedPadded(1));
+static_assert(((CNestedPadded(1) << 95) + (CNestedPadded(1) << 95)) == (CNestedPadded(1) << 96));
+static_assert(int256(CNestedPadded(-1)) == int256(-1));
+static_assert(int256(CNestedPadded(1) << 196) == int256(1) << 196);
+
 namespace
 {
 	struct CInt_Tests : public NMib::NTest::CTest
@@ -299,6 +332,46 @@ namespace
 
 	void CInt_Tests::f_DoTests()
 	{
+		DMibTestSuite("Volatile")
+		{
+			using CSigned = TCInt<int64, uint64>;
+
+			int64 volatile Volatile = -5;
+			CSigned const Constructed(Volatile);
+			CSigned Assigned;
+			Assigned = Volatile;
+
+			DMibExpectTrue(Constructed == -CSigned(5));
+			DMibExpectTrue(Assigned == -CSigned(5));
+
+			wchar_t volatile VolatileWideChar = wchar_t(-42);
+			int256 AssignedWideChar;
+			AssignedWideChar = VolatileWideChar;
+
+			DMibExpectTrue(int256(wchar_t(-42)) == int256(int64(wchar_t(-42))));
+			DMibExpectTrue(int256(VolatileWideChar) == int256(int64(wchar_t(-42))));
+			DMibExpectTrue(AssignedWideChar == int256(int64(wchar_t(-42))));
+
+#ifdef __SIZEOF_INT128__
+			using CUnsigned = TCInt<uint64, uint64>;
+
+			__int128 volatile VolatileWide = -((__int128)(1) << 90);
+			unsigned __int128 volatile VolatileUnsignedWide = (unsigned __int128)(1) << 90;
+
+			CSigned const ConstructedWide(VolatileWide);
+			CSigned AssignedWide;
+			AssignedWide = VolatileWide;
+
+			CUnsigned const ConstructedUnsignedWide(VolatileUnsignedWide);
+			CUnsigned AssignedUnsignedWide;
+			AssignedUnsignedWide = VolatileUnsignedWide;
+
+			DMibExpectTrue(ConstructedWide == -(CSigned(1) << 90));
+			DMibExpectTrue(AssignedWide == -(CSigned(1) << 90));
+			DMibExpectTrue(ConstructedUnsignedWide == CUnsigned(1) << 90);
+			DMibExpectTrue(AssignedUnsignedWide == CUnsigned(1) << 90);
+#endif
+		};
 		DMibTestSuite("Literals")
 		{
 			DMibExpect(12_uint8, ==, uint8(12));

@@ -510,6 +510,8 @@ namespace NMib::NNumeric
 
 		static inline_always CDataStorage fsp_IntegerDataToStorage(CUnsignedInteger _Data);
 		static DMibFloatInlineS TCFloat fsp_RoundAddend();
+		template <typename tf_CInteger>
+		static DMibFloatInlineS decltype(auto) fsp_GetInteger(tf_CInteger const &_Int);
 		static DMibFloatInlineS CSumInteger fsp_ShiftRightSticky(CSumInteger const &_Mantissa, aint _nBits, aint _nZeroBits);
 		DMibFloatConstexpr TCFloat &fp_AddMagnitude(TCFloat const &_Value, bool _bNegative);
 		DMibFloatConstexpr TCFloat fp_GetQuietNaN() const;

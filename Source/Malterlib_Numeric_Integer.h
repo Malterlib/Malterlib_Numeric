@@ -34,7 +34,10 @@ namespace NMib::NNumeric
 		constexpr TCInt(t_CLower _Lower);
 
 		template <typename tf_CType>
-		constexpr TCInt(tf_CType const &_Convert, TCEnableIf<NTraits::cIsFundamental<tf_CType>, NPrivate::CDummy &> _Dummy = NPrivate::CDummy::ms_Dummy);
+		constexpr TCInt(tf_CType const &_Convert, TCEnableIf<NTraits::cIsFundamental<tf_CType> && !NTraits::cIsVolatile<tf_CType>, NPrivate::CDummy &> _Dummy = NPrivate::CDummy::ms_Dummy);
+		template <typename tf_CType>
+			requires (NTraits::cIsFundamental<tf_CType> && NTraits::cIsVolatile<tf_CType>)
+		constexpr TCInt(tf_CType const &_Convert);
 		template <typename tf_CUpper2, typename tf_CLower2>
 		constexpr TCInt(TCInt<tf_CUpper2, tf_CLower2> const &_Other);
 
@@ -118,10 +121,10 @@ namespace NMib::NNumeric
 		constexpr bool operator == (TCInt const &_Value) const noexcept;
 		constexpr COrdering_Strong operator <=> (TCInt const &_Value) const noexcept;
 
-		static constexpr aint mc_LowerBits = sizeof(t_CLower) * 8;
+		static constexpr aint mc_LowerBits = NMib::NPrivate::gc_nBits<t_CLower>;
 		static constexpr aint mc_LowerFirstBit = 0;
 		static constexpr aint mc_LowerLastBit = mc_LowerBits - 1;
-		static constexpr aint mc_UpperBits = sizeof(t_CUpper) * 8;
+		static constexpr aint mc_UpperBits = NMib::NPrivate::gc_nBits<t_CUpper>;
 		static constexpr aint mc_UpperFirstBit = mc_LowerBits;
 		static constexpr aint mc_UpperLastBit = mc_UpperBits + mc_LowerBits - 1;
 		static constexpr aint mc_AllBits = mc_LowerBits + mc_UpperBits;
@@ -147,12 +150,7 @@ namespace NMib::NNumeric
 #endif
 
 	private:
-		template <typename tf_CDummy>
-		constexpr inline_small void fp_SignExtendUpper(TCEnableIf<NTraits::cIsSigned<tf_CDummy> && NTraits::cIsFundamental<tf_CDummy>, tf_CDummy> *_pDummy = nullptr);
-		template <typename tf_CDummy>
-		constexpr inline_small void fp_SignExtendUpper(TCEnableIf<!NTraits::cIsSigned<tf_CDummy>, tf_CDummy> *_pDummy = nullptr);
-		template <typename tf_CDummy>
-		constexpr inline_small void fp_SignExtendUpper(TCEnableIf<NTraits::cIsSigned<tf_CDummy> && !NTraits::cIsFundamental<tf_CDummy>, tf_CDummy> *_pDummy = nullptr);
+		constexpr inline_small void fp_SignExtendUpper();
 	};
 
 	template <typename t_CUpper, typename t_CLower>

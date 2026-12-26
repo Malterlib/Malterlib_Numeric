@@ -22,7 +22,7 @@ namespace NMib::NNumeric
 	template <typename tf_CUpper2, typename tf_CLower2>
 	constexpr auto TCInt<t_CUpper, t_CLower>::f_GetAsTCInt() const -> TCInt<tf_CUpper2, tf_CLower2>
 	{
-		if constexpr (sizeof(tf_CUpper2) + sizeof(tf_CLower2) <= sizeof(t_CLower))
+		if constexpr (TCInt<tf_CUpper2, tf_CLower2>::mc_AllBits <= mc_LowerBits)
 		{
 			// Less than lower
 			return m_Lower;
@@ -59,7 +59,8 @@ namespace NMib::NNumeric
 	constexpr TCInt<t_CUpper, t_CLower>::operator tf_CInt () const
 	{
 		static_assert(NTraits::cIsInteger<tf_CInt>, "Must be an integer type");
-		if constexpr (sizeof(tf_CInt) <= sizeof(t_CLower))
+
+		if constexpr (aint(sizeof(tf_CInt) * 8) <= mc_LowerBits)
 		{
 			// Less than lower
 			return tf_CInt(m_Lower);
@@ -76,9 +77,18 @@ namespace NMib::NNumeric
 
 	template <typename t_CUpper, typename t_CLower>
 	template <typename tf_CType>
-	constexpr TCInt<t_CUpper, t_CLower>::TCInt(tf_CType const &_Convert, TCEnableIf<NTraits::cIsFundamental<tf_CType>, NPrivate::CDummy &> _Dummy)
+	constexpr TCInt<t_CUpper, t_CLower>::TCInt(tf_CType const &_Convert, TCEnableIf<NTraits::cIsFundamental<tf_CType> && !NTraits::cIsVolatile<tf_CType>, NPrivate::CDummy &> _Dummy)
 		: m_Upper(((_Convert >> (fg_Min((umint)mc_LowerBits, sizeof(tf_CType) * 8) - 1)) >> 1))
 		, m_Lower((_Convert & fg_BitRange<tf_CType>(0, fg_Min((umint)mc_LowerBits - 1, sizeof(tf_CType) * 8 - 1))))
+	{
+	}
+
+	// Read the volatile input once so both parts come from the same value.
+	template <typename t_CUpper, typename t_CLower>
+	template <typename tf_CType>
+		requires (NTraits::cIsFundamental<tf_CType> && NTraits::cIsVolatile<tf_CType>)
+	constexpr TCInt<t_CUpper, t_CLower>::TCInt(tf_CType const &_Convert)
+		: TCInt(NTraits::TCRemoveQualifiers<tf_CType>(_Convert))
 	{
 	}
 
@@ -93,9 +103,13 @@ namespace NMib::NNumeric
 	template <typename tf_CType>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator = (tf_CType const &_Convert) -> TCInt &
 	{
-		constexpr tf_CType c_LowerMask = fg_BitRange<tf_CType>(0, fg_Min((umint)mc_LowerBits - 1, sizeof(tf_CType) * 8 - 1));
-		m_Upper = t_CUpper(((_Convert >> (fg_Min((umint)mc_LowerBits, sizeof(tf_CType) * 8) - 1)) >> 1));
-		m_Lower = t_CLower((_Convert & c_LowerMask));
+		using CConvert = NTraits::TCRemoveQualifiers<tf_CType>;
+		constexpr CConvert c_LowerMask = fg_BitRange<CConvert>(0, fg_Min((umint)mc_LowerBits - 1, sizeof(CConvert) * 8 - 1));
+		CConvert const Convert = _Convert; // Both parts must use the same volatile read
+
+		m_Upper = t_CUpper(((Convert >> (fg_Min((umint)mc_LowerBits, sizeof(CConvert) * 8) - 1)) >> 1));
+		m_Lower = t_CLower((Convert & c_LowerMask));
+
 		return *this;
 	}
 
@@ -312,54 +326,67 @@ namespace NMib::NNumeric
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator *= (TCInt const &_Value) -> TCInt &
 	{
-		bool bSigned = false;
-		TCInt Val0 = *this;
-		TCInt Val1 = _Value;
-		if (NTraits::cIsSigned<t_CUpper> && Val0 < CConstants::mc_Zero)
+		if constexpr (mc_bIsSigned)
 		{
-			Val0 = -Val0;
-			if (Val1 < CConstants::mc_Zero)
-				Val1 = -Val1;
-			else
-				bSigned = true;
+			// Unsigned multiplication gives the same low bits without negating the minimum signed value.
+			using CUnsignedInt = NTraits::TCUnsigned<TCInt>;
+			using CUnsignedUpper = typename CUnsignedInt::CUpper;
+
+			CUnsignedInt Result(CUnsignedUpper(m_Upper), m_Lower);
+			Result *= CUnsignedInt(CUnsignedUpper(_Value.m_Upper), _Value.m_Lower);
+
+			m_Upper = t_CUpper(Result.m_Upper);
+			m_Lower = Result.m_Lower;
+
+			return *this;
 		}
-		else if (NTraits::cIsSigned<t_CUpper> && Val1 < CConstants::mc_Zero)
-		{
-			Val1 = -Val1;
-			bSigned = true;
-		}
-
-		TCInt Result = CConstants::mc_Zero;
-
-		// // Multiply half the bits first
-		t_CLower And0 = DMibBitRangeOne(0, (mc_LowerBits / 2) - 1, mc_LowerOne);
-		t_CLower Lower0 = Val0.m_Lower & And0;
-		t_CLower Lower1 = Val1.m_Lower & And0;
-
-		Result += TCInt(mc_UpperZero, (Lower0) * (Lower1));
-
-		t_CLower Lower2 = Val1.m_Lower >> (mc_LowerBits / 2);
-		t_CLower Lower3 = Val0.m_Lower >> (mc_LowerBits / 2);
-
-		// Multily lower with upper bits and add
-		Result += TCInt(mc_UpperZero, Lower0 * Lower2) << uaint(mc_LowerBits / 2);
-		Result += TCInt(mc_UpperZero, Lower1 * Lower3) << uaint(mc_LowerBits / 2);
-
-		// // Multily upper bits and add
-		Result += TCInt(mc_UpperZero, Lower2 * Lower3) << uaint(mc_LowerBits);
-
-		// Multiply Upper by lower and let it owerflow
-		Result += TCInt(Val0.m_Upper * Val1.m_Lower, mc_LowerZero);
-		Result += TCInt(Val1.m_Upper * Val0.m_Lower, mc_LowerZero);
-		if constexpr (sizeof(t_CLower) < sizeof(t_CUpper))
-			Result += TCInt(Val0.m_Upper * Val1.m_Upper, 0) << mc_LowerBits;
-
-		if (NTraits::cIsSigned<t_CUpper> && bSigned)
-			*this = -Result;
 		else
+		{
+			// Narrow unsigned operands promote to int, which can overflow on multiplication.
+			using CLowerFactor = TCConditional<(NTraits::cIsFundamental<t_CLower> && sizeof(t_CLower) < sizeof(uint32)), uint32, t_CLower>;
+			using CUpperFactor = TCConditional<(NTraits::cIsFundamental<t_CUpper> && sizeof(t_CUpper) < sizeof(uint32)), uint32, t_CUpper>;
+
+			TCInt const Val0 = *this;
+			TCInt const Val1 = _Value;
+			TCInt Result = CConstants::mc_Zero;
+
+			auto fMultiplyLower = [](t_CLower const &_Left, t_CLower const &_Right)
+				{
+					return t_CLower(CLowerFactor(_Left) * CLowerFactor(_Right));
+				}
+			;
+			auto fMultiplyUpper = [](auto const &_Left, auto const &_Right)
+				{
+					return t_CUpper(CUpperFactor(_Left) * CUpperFactor(_Right));
+				}
+			;
+
+			// Each half-width product fits in the lower part.
+			t_CLower And0 = DMibBitRangeOne(0, (mc_LowerBits / 2) - 1, mc_LowerOne);
+			t_CLower Lower0 = Val0.m_Lower & And0;
+			t_CLower Lower1 = Val1.m_Lower & And0;
+
+			Result += TCInt(mc_UpperZero, fMultiplyLower(Lower0, Lower1));
+
+			t_CLower Lower2 = Val1.m_Lower >> (mc_LowerBits / 2);
+			t_CLower Lower3 = Val0.m_Lower >> (mc_LowerBits / 2);
+
+			Result += TCInt(mc_UpperZero, fMultiplyLower(Lower0, Lower2)) << uaint(mc_LowerBits / 2);
+			Result += TCInt(mc_UpperZero, fMultiplyLower(Lower1, Lower3)) << uaint(mc_LowerBits / 2);
+
+			Result += TCInt(mc_UpperZero, fMultiplyLower(Lower2, Lower3)) << uaint(mc_LowerBits);
+
+			// These products start at or above bit mc_LowerBits, so only their low mc_UpperBits can contribute.
+			Result += TCInt(fMultiplyUpper(Val0.m_Upper, Val1.m_Lower), mc_LowerZero);
+			Result += TCInt(fMultiplyUpper(Val1.m_Upper, Val0.m_Lower), mc_LowerZero);
+
+			if constexpr (mc_LowerBits < mc_UpperBits)
+				Result += TCInt(fMultiplyUpper(Val0.m_Upper, Val1.m_Upper), 0) << mc_LowerBits;
+
 			*this = Result;
 
-		return *this;
+			return *this;
+		}
 	}
 
 	template <typename t_CUpper, typename t_CLower>
@@ -472,29 +499,25 @@ namespace NMib::NNumeric
 	}
 
 	template <typename t_CUpper, typename t_CLower>
-	template <typename tf_CDummy>
-	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_SignExtendUpper(TCEnableIf<NTraits::cIsSigned<tf_CDummy> && NTraits::cIsFundamental<tf_CDummy>, tf_CDummy> *_pDummy)
+	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_SignExtendUpper()
 	{
-		m_Upper = (m_Upper >> (mc_UpperBits - 1)) >> 1;
-	}
-
-	template <typename t_CUpper, typename t_CLower>
-	template <typename tf_CDummy>
-	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_SignExtendUpper(TCEnableIf<!NTraits::cIsSigned<tf_CDummy>, tf_CDummy> *_pDummy)
-	{
-		m_Upper = mc_UpperZero;
-	}
-
-	template <typename t_CUpper, typename t_CLower>
-	template <typename tf_CDummy>
-	constexpr inline_small void TCInt<t_CUpper, t_CLower>::fp_SignExtendUpper(TCEnableIf<NTraits::cIsSigned<tf_CDummy> && !NTraits::cIsFundamental<tf_CDummy>, tf_CDummy> *_pDummy)
-	{
-		m_Upper = m_Upper >> (mc_UpperBits);
+		if constexpr (mc_bIsSigned)
+			m_Upper = m_Upper < mc_UpperZero ? t_CUpper(-1) : mc_UpperZero;
+		else
+			m_Upper = mc_UpperZero;
 	}
 
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator >>= (uaint _Value) -> TCInt &
 	{
+		if (_Value >= uaint(mc_AllBits))
+		{
+			fp_SignExtendUpper();
+			m_Lower = t_CLower(m_Upper);
+
+			return *this;
+		}
+
 		aint Value = _Value;
 		t_CUpper Upper0 = m_Upper;
 		if (Value < aint(mc_LowerBits))
@@ -505,18 +528,14 @@ namespace NMib::NNumeric
 		if (Value < aint(mc_UpperBits))
 			m_Upper >>= Value;
 		else
-			fp_SignExtendUpper<t_CUpper>();
+			fp_SignExtendUpper();
 
 		if (Value > 0)
 		{
 			if (aint(mc_LowerBits) >= Value)
 				m_Lower |= t_CLower(Upper0 << (aint(mc_LowerBits) - Value));
 			else
-			{
-				auto Bits = Value - aint(mc_LowerBits);
-				auto Test = (Upper0 >> (Bits - 1)) >> 1;
-				m_Lower |= t_CLower(Test);
-			}
+				m_Lower |= t_CLower(Upper0 >> (Value - aint(mc_LowerBits)));
 		}
 
 		return *this;
@@ -525,6 +544,14 @@ namespace NMib::NNumeric
 	template <typename t_CUpper, typename t_CLower>
 	constexpr auto TCInt<t_CUpper, t_CLower>::operator <<= (uaint _Value) -> TCInt &
 	{
+		if (_Value >= uaint(mc_AllBits))
+		{
+			m_Upper = mc_UpperZero;
+			m_Lower = mc_LowerZero;
+
+			return *this;
+		}
+
 		aint Value = _Value;
 		t_CLower Lower0 = m_Lower;
 		if (Value < aint(mc_LowerBits))
@@ -541,7 +568,7 @@ namespace NMib::NNumeric
 		{
 			if (Value < aint(mc_LowerBits))
 				m_Upper |= t_CUpper(Lower0 >> (aint(mc_LowerBits) - Value));
-			else if (Value - aint(mc_LowerBits) < aint(mc_UpperBits))
+			else
 				m_Upper |= t_CUpper(Lower0) << (Value - aint(mc_LowerBits));
 		}
 

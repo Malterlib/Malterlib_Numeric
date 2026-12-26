@@ -2045,7 +2045,15 @@ namespace NMib::NNumeric
 				return -fs_Zero();
 			if (f_GetExponent() < 0)
 				return -fs_Zero();
+
 			CInteger TempInt = Temp.f_ToInt();
+
+			if constexpr (mc_ExponentBits == 2)
+			{
+				if (TempInt == 0)
+					return -fs_Zero(); // Subnormals have exponent zero in this format, so the exponent check misses them
+			}
+
 			return fs_FromInt(TempInt);
 		}
 		else

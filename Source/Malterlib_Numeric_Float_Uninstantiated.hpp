@@ -208,47 +208,79 @@ namespace NMib::NNumeric
 		return Ret;
 	}
 
+	// Map native integers and enum values to Malterlib integers of the same width and signedness before taking the magnitude.
+	// This bypasses overloaded enum operators and supplies an unsigned counterpart for types such as wchar_t. Borrow TCInt inputs.
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	template <typename tf_CInteger>
+	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fsp_GetInteger(tf_CInteger const &_Int)
+		-> decltype(auto)
+	{
+		if constexpr (NTraits::cIsEnum<tf_CInteger>)
+		{
+			auto const Integer = fsp_GetInteger(static_cast<NTraits::TCEnumUnderlyingType<tf_CInteger>>(_Int));
+
+			return Integer;
+		}
+		else if constexpr (NTraits::cIsInteger<tf_CInteger> && !NMib::NPrivate::gc_bIsTCInt<NTraits::TCRemoveQualifiers<tf_CInteger>>)
+		{
+			using CSigned = NTraits::TCIntFromSize<sizeof(tf_CInteger)>;
+
+			return static_cast<TCConditional<NTraits::cIsSigned<tf_CInteger>, CSigned, NTraits::TCUnsigned<CSigned>>>(_Int);
+		}
+		else
+			return (_Int);
+	}
+
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	template <typename tf_CInteger>
 	DMibFloatConstexpr void TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_FromInt(tf_CInteger const &_Int)
 	{
-		aint IntegerBits = sizeof(_Int) * 8;
-		CInteger Sign = 0;
-		using CLargestInteger = NTraits::TCLargestType<CInteger, tf_CInteger>;
+		auto const &Value = fsp_GetInteger(_Int);
+		using CMagnitude = NTraits::TCUnsigned<NTraits::TCRemoveReferenceAndQualifiers<decltype(Value)>>;
+		using CLargestInteger = NTraits::TCUnsigned<NTraits::TCIntFromSizeLarger<fg_MaxConstexpr(sizeof(CInteger), sizeof(Value))>>;
 
-		CLargestInteger Int;
-		if (_Int < 0)
+		// To represent the magnitude of the minimum signed TCInt, TCUnsigned must map its upper part to an unsigned type.
+		bool const bNegative = Value < 0;
+		CInteger const Sign = bNegative ? CInteger(1) : CInteger(0);
+		CLargestInteger const Int = bNegative ? fg_Convert<CLargestInteger>(CMagnitude(CMagnitude(0) - CMagnitude(Value))) : fg_Convert<CLargestInteger>(Value);
+
+		if (Int == 0)
 		{
-			Int = fg_Convert<CLargestInteger>(-_Int);
-			Sign = 1;
-		}
-		else
-			Int = fg_Convert<CLargestInteger>(_Int);
-
-		if (IntegerBits > mc_MantissaBits && (Int > (CLargestInteger(1) << (aint)(mc_MantissaBits))))
-		{
-			CInteger Exponent = fg_Convert<CInteger>(IntegerBits);
-			CDoubleUnsignedInteger Mantissa;
-			Mantissa = fg_Convert<CDoubleUnsignedInteger>((Int >> (IntegerBits - (aint)(mc_MantissaBits))));
-
-			f_SetAllRound(Sign, Exponent, Mantissa, 0);
-		}
-		else if (Int == 0)
 			*this = fs_Zero();
-		else
-		{
-			CDoubleUnsignedInteger Mantissa = fg_Convert<CDoubleInteger>(Int);
-			constexpr CDoubleUnsignedInteger c_MaxMantissa = CDoubleUnsignedInteger(1) << (aint)(mc_MantissaBits);
 
-			CInteger Exponent = (aint)(mc_MantissaBits);
-			while (Mantissa < c_MaxMantissa)
-			{
-				Mantissa <<= 1;
-				--Exponent;
-			}
-
-			f_SetAllRound(Sign, Exponent, Mantissa, 0);
+			return;
 		}
+
+		aint const iHighestBit = fg_GetHighestBitSetNoZero(Int);
+
+		// Clamp before conversion to CInteger so an oversized exponent still rounds to infinity.
+		constexpr aint c_LargestExponent = sizeof(CInteger) < sizeof(aint) ? aint(TCLimitsInt<CInteger>::mc_Max) : TCLimitsInt<aint>::mc_Max;
+		CInteger const Exponent = fg_Convert<CInteger>(fg_Min(iHighestBit, c_LargestExponent));
+
+		if (iHighestBit <= mc_MantissaBits)
+		{
+			f_SetAllRound(Sign, Exponent, fg_Convert<CDoubleUnsignedInteger>(Int) << (mc_MantissaBits - iHighestBit), 0);
+
+			return;
+		}
+
+		// Keep the halfway bit and a sticky bit to distinguish a tie from a value just above it.
+		constexpr aint c_ExtraBits = 2;
+		aint const nShift = iHighestBit - (mc_MantissaBits + c_ExtraBits);
+		CDoubleUnsignedInteger Mantissa;
+
+		if (nShift > 0)
+		{
+			CLargestInteger const Shifted = Int >> nShift;
+			Mantissa = fg_Convert<CDoubleUnsignedInteger>(Shifted);
+
+			if (CLargestInteger(Shifted << nShift) != Int)
+				Mantissa |= CDoubleUnsignedInteger(1);
+		}
+		else
+			Mantissa = fg_Convert<CDoubleUnsignedInteger>(Int) << -nShift;
+
+		f_SetAllRound(Sign, Exponent, Mantissa, c_ExtraBits);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>

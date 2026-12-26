@@ -30,6 +30,30 @@ using namespace NMib::NNumeric;
 using namespace NMib::NTraits;
 namespace
 {
+	enum EOverloaded : int8
+	{
+		EOverloaded_MinusThree = -3
+		, EOverloaded_Three    = 3
+	};
+
+	[[maybe_unused]] int32 operator + (EOverloaded _Value)
+	{
+		return 7;
+	}
+
+	[[maybe_unused]] int32 operator - (EOverloaded _Value)
+	{
+		return 7;
+	}
+
+	enum EDeleted : int8
+	{
+		EDeleted_MinusThree = -3
+	};
+
+	int32 operator + (EDeleted _Value) = delete;
+	int32 operator - (EDeleted _Value) = delete;
+
 	struct CPayloadNaN
 	{
 		ch8 const *m_pName;
@@ -1631,6 +1655,7 @@ namespace
 
 			DMibExpect(CLarge(fp64(1.0)).f_GetAsInteger(), ==, CLarge::fs_One().f_GetAsInteger());
 			DMibExpect(CLarge(fp64(1.5)).f_GetAsInteger(), ==, CLarge::fs_One().f_GetAsInteger() + 1);
+			DMibExpect(CLarge::fs_MaxExponent().f_GetAsInteger(), ==, CLarge(fp64(0x1p62)).f_GetAsInteger());
 			DMibExpect(CLarge(fp64(1.0)).f_Exp2().f_GetAsInteger(), ==, CLarge(fp64(2.0)).f_GetAsInteger());
 			DMibExpect(CLarge::fs_Inf().f_Exp2().f_GetAsInteger(), ==, CLarge::fs_Inf().f_GetAsInteger());
 			DMibExpect(CLarge::fs_Inf().f_ExpN().f_GetAsInteger(), ==, CLarge::fs_Inf().f_GetAsInteger());
@@ -2136,6 +2161,226 @@ namespace
 			fCheckFp64("Small", 0x77b9000000000800, 0x7fe0000000000008, 0x37c90000000007f3);
 			fCheckFp64("Large", 0x625ffdffffffffff, 0x2550000002001000, 0x7cfffdfffc002001);
 			fCheckFp64("Negative", 0x1bdbffffdf7fffff, 0x8000000200000040, 0xdcebffffdc000003);
+		};
+		DMibTestSuite("From Integer")
+		{
+			auto fCheckFloat = []<typename tf_CFloat, typename tf_CNative, typename tf_CInteger>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float, tf_CNative _Native, tf_CInteger _Value)
+				{
+					DMibTestPath(_Desc);
+					tf_CInteger volatile Value = _Value;
+					_Native = tf_CNative(Value);
+
+					DMibExpect(fp64(tf_CFloat::fs_FromInt(_Value)), ==, fp64(double(_Native)));
+				}
+			;
+
+			auto fCheck = [&](NMib::NStr::CStr const &_Desc, auto _Value)
+				{
+					DMibTestPath(_Desc);
+					fCheckFloat("fp32", fp32(), pfp32(), _Value);
+					fCheckFloat("fp32Emu", CIEEEFloat32Emu(), pfp32(), _Value);
+					fCheckFloat("fp64", fp64(), pfp64(), _Value);
+					fCheckFloat("fp64Emu", CIEEEFloat64Emu(), pfp64(), _Value);
+				}
+			;
+
+			auto fCheckAround = [&](NMib::NStr::CStr const &_Desc, int64 _Value)
+				{
+					DMibTestPath(_Desc);
+					for (int64 Offset = -3; Offset <= 3; ++Offset)
+					{
+						DMibTestPath(NMib::NStr::CStr::fs_ToStr(Offset));
+						fCheck("Positive", _Value + Offset);
+						fCheck("Negative", -(_Value + Offset));
+						fCheck("Unsigned", uint64(_Value + Offset));
+					}
+				}
+			;
+
+			for (aint nBits : {22, 23, 24, 25, 31, 51, 52, 53, 54, 62})
+				fCheckAround(NMib::NStr::CStr(NMib::NStr::CStr::CFormat("2^{}") << nBits), int64(1) << nBits);
+
+			fCheck("Wide", int64(-20905025742261002));
+			fCheck("TieToEven", (int64(1) << 54) + 6);
+			fCheck("AboveTie", (int64(1) << 60) + (int64(1) << 7) + 1);
+			fCheck("Lowest int8", int8(-128));
+			fCheck("Lowest wchar_t", std::numeric_limits<wchar_t>::min());
+			fCheck("Lowest int32", NMib::TCLimitsInt<int32>::mc_Min);
+			fCheck("Lowest int64", NMib::TCLimitsInt<int64>::mc_Min);
+			fCheck("Largest int32", NMib::TCLimitsInt<int32>::mc_Max);
+			fCheck("Largest int64", NMib::TCLimitsInt<int64>::mc_Max);
+			fCheck("Largest uint32", NMib::TCLimitsInt<uint32>::mc_Max);
+			fCheck("Largest uint64", NMib::TCLimitsInt<uint64>::mc_Max);
+
+			int64 volatile Volatile = -1;
+
+			DMibExpectTrue(fp64::fs_FromInt(Volatile) == fp64(-1.0));
+#ifdef __SIZEOF_INT128__
+			__int128 volatile VolatileWide = 1;
+			unsigned __int128 volatile VolatileUnsignedWide = (unsigned __int128)(1) << 90;
+
+			DMibExpectTrue(fp256::fs_FromInt(VolatileWide) == fp256(fp64(1.0)));
+			DMibExpectTrue(fp256::fs_FromInt(VolatileUnsignedWide) == fp256(fp64(0x1p90)));
+#endif
+
+			enum ESmall
+			{
+				ESmall_Three = 3
+			};
+
+			DMibExpectTrue(fp8::fs_FromInt(ESmall_Three) == fp8(fp64(3.0)));
+			DMibExpectTrue(fp64::fs_FromInt(ESmall_Three) == fp64(3.0));
+
+			enum ENegative : int8
+			{
+				ENegative_MinusOne = -1
+				, ENegative_Lowest = -128
+			};
+
+			DMibExpectTrue(fp64::fs_FromInt(ENegative_Lowest) == fp64(-128.0));
+			DMibExpectTrue(fp128::fs_FromInt(ENegative_MinusOne) == fp128(fp64(-1.0)));
+			DMibExpectTrue(fp256::fs_FromInt(ENegative_MinusOne) == fp256(fp64(-1.0)));
+			DMibExpectTrue(fp256::fs_FromInt(ENegative_Lowest) == fp256(fp64(-128.0)));
+
+			enum class EScoped : int8
+			{
+				mc_MinusThree = -3
+			};
+
+			DMibExpectTrue(fp64::fs_FromInt(EScoped::mc_MinusThree) == fp64(-3.0));
+
+#ifdef __SIZEOF_INT128__
+			enum class EWide : unsigned __int128
+			{
+				mc_High = (unsigned __int128)(1) << 90
+			};
+
+			enum class ESignedWide : __int128
+			{
+				mc_Lowest = -((__int128)(1) << 126) * 2
+			};
+
+			DMibExpectTrue(fp64::fs_FromInt(EWide::mc_High) == fp64(0x1p90));
+			DMibExpectTrue(fp64::fs_FromInt(ESignedWide::mc_Lowest) == fp64(-0x1p127));
+			DMibExpectTrue(fp256::fs_FromInt((unsigned __int128)(1) << 90) == fp256(fp64(0x1p90)));
+			DMibExpectTrue(fp256::fs_FromInt(-((__int128)(1) << 126) * 2) == fp256(fp64(-0x1p127)));
+#endif
+
+			// Conversion must use the underlying value even if unary operators are overloaded or deleted.
+			DMibExpectTrue(fp64::fs_FromInt(EOverloaded_Three) == fp64(3.0));
+			DMibExpectTrue(fp64::fs_FromInt(EOverloaded_MinusThree) == fp64(-3.0));
+			DMibExpectTrue(fp64::fs_FromInt(EDeleted_MinusThree) == fp64(-3.0));
+
+			// The minimum wchar_t is zero on Windows and outside the finite fp16 range on platforms with signed 32-bit wchar_t.
+			wchar_t const LowestWide = std::numeric_limits<wchar_t>::min();
+
+			DMibExpectTrue(fp16::fs_FromInt(LowestWide) == (LowestWide < 0 ? fp16::fs_NegInf() : fp16::fs_Zero()));
+
+			fp256 const LowWide = fp256::fs_FromInt(wchar_t(-42));
+
+			DMibExpectTrue(LowWide == fp256(fp64(double(wchar_t(-42)))));
+			DMibExpectTrue(fp256::fs_FromInt(char32_t(0xffffffff)) == fp256(fp64(4294967295.0)));
+			DMibExpectTrue(fp256::fs_FromInt(char16_t(0xffff)) == fp256(fp64(65535.0)));
+			DMibExpectTrue(fp256::fs_FromInt(char8_t(0xff)) == fp256(fp64(255.0)));
+			DMibExpectTrue(fp256::fs_FromInt(static_cast<signed char>(-42)) == fp256(fp64(-42.0)));
+			DMibExpectTrue(fp256::fs_FromInt(static_cast<long>(-42)) == fp256(fp64(-42.0)));
+			DMibExpectTrue(fp256::fs_FromInt(true) == fp256::fs_One());
+			DMibExpectTrue(fp256::fs_FromInt(int128(-42)) == fp256(fp64(-42.0)));
+			DMibExpectTrue(fp64::fs_FromInt(int128(-42)) == fp64(-42.0));
+			DMibExpectTrue(fp256::fs_FromInt(int128(-1)) == fp256(fp64(-1.0)));
+			DMibExpectTrue(fp256::fs_FromInt(NMib::TCLimitsInt<int128>::mc_Min) == fp256(fp64(-0x1p127)));
+			DMibExpectTrue(fp1024::fs_FromInt(int128(-1)) == fp1024(fp64(-1.0)));
+			DMibExpectTrue(fp4096::fs_FromInt(int128(-1)) == fp4096(fp64(-1.0)));
+
+			uint128 const LargestUnsigned = NMib::TCLimitsInt<uint128>::mc_Max;
+
+			DMibExpectTrue(fp256::fs_FromInt(LargestUnsigned) + fp256::fs_One() == fp256(fp64(0x1p128)));
+			DMibExpectTrue(fp1024::fs_FromInt(LargestUnsigned) + fp1024::fs_One() == fp1024(fp64(0x1p128)));
+			DMibExpectTrue(fp4096::fs_FromInt(LargestUnsigned) + fp4096::fs_One() == fp4096(fp64(0x1p128)));
+			DMibExpectTrue(fp4096::fs_FromInt(uint4096(1) << 100) == fp4096(fp64(0x1p100)));
+			DMibExpectTrue(fp256::fs_FromInt(uint128(1) << 100) == fp256(fp64(0x1p100)));
+			DMibExpectTrue(fp256::fs_FromInt((uint128(1) << 127) + uint128(1)).f_ToInt() == (fp256::CInteger(1) << 127) + fp256::CInteger(1));
+
+			using CEmulatedFp80 = NMib::NNumeric::TCFloat<1, 15, 63, 0>;
+
+			DMibExpectTrue(CEmulatedFp80::fs_FromInt((uint128(1) << 40) + (uint128(1) << 39)) == CEmulatedFp80(fp64(0x1.8p40)));
+			DMibExpectTrue(CEmulatedFp80::fs_FromInt((uint128(1) << 100) + (uint128(1) << 99)) == CEmulatedFp80(fp64(0x1.8p100)));
+
+			using CPadded = NMib::NNumeric::TCInt<int64, uint32>;
+
+			DMibExpectTrue(fp256::fs_FromInt(CPadded(-1)) == fp256(fp64(-1.0)));
+			DMibExpectTrue(fp256::fs_FromInt(CPadded(1) << 90) == fp256(fp64(0x1p90)));
+
+			// The upper part starts at bit 96 even when alignment adds padding to the lower part.
+			using CNestedPadded = NMib::NNumeric::TCInt<int128, NMib::NNumeric::TCInt<uint64, uint32>>;
+			CNestedPadded HighBit(0);
+			HighBit.m_Upper = int128(1) << 100;
+
+			DMibExpectTrue(fp256::fs_FromInt(HighBit) == fp256(fp64(0x1p196)));
+			DMibExpectTrue(fp256::fs_FromInt(CNestedPadded(-1)) == fp256(fp64(-1.0)));
+			DMibExpectTrue(fp64::fs_FromInt(CNestedPadded(1) << 196) == fp64(0x1p196));
+
+			for (aint iBit : {31, 32, 63, 64, 79, 80, 127, 128, 159})
+			{
+				DMibTestPath(NMib::NStr::CStr(NMib::NStr::CStr::CFormat("Bit {}") << iBit));
+				fp64 Expected;
+				Expected.f_SetAllBits(0, fp64::fs_GetExponentBits(iBit), 0);
+
+				DMibExpect(fp64::fs_FromInt(uint160(1) << iBit), ==, Expected);
+				DMibExpect(fp64::fs_FromInt(uint192(1) << iBit), ==, Expected);
+				DMibExpect(fp64(fp32::fs_FromInt(uint192(1) << iBit)), ==, iBit < 128 ? Expected : fp64::fs_Inf());
+			}
+
+			int64 const Lowest = NMib::TCLimitsInt<int64>::mc_Min;
+
+			DMibExpectTrue(fp8::fs_FromInt(Lowest) == fp8::fs_NegInf());
+			DMibExpectTrue(fp8::fs_FromInt(uint256(1) << 255) == fp8::fs_Inf()); // The exponent 255 exceeds the range of int8
+			DMibExpectTrue(fp128::fs_FromInt(Lowest).f_ToInt() == fp128::CInteger(Lowest));
+			DMibExpectTrue(fp128::fs_FromInt(Lowest + 1).f_ToInt() == fp128::CInteger(Lowest + 1));
+		};
+		DMibTestSuite("Floor And Ceil")
+		{
+			// The spacing between consecutive values reaches 1 at exponent mc_MantissaBits.
+			auto fCheck = []<typename tf_CFloat, typename tf_CEmulated>(NMib::NStr::CStr const &_Desc, tf_CFloat _Value, tf_CEmulated _Emulated)
+				{
+					using namespace NMib::NStr;
+
+					using CInteger = typename tf_CFloat::CInteger;
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					CInteger const One(1);
+					CInteger const AllBits = (One << tf_CFloat::mc_MantissaBits) - One;
+
+					DMibTestPath(_Desc);
+					for (aint Offset = -2; Offset <= 2; ++Offset)
+					{
+						DMibTestPath("Exponent {}"_f << Offset);
+						for (auto Mantissa : {CInteger(0), One, CInteger(2), CInteger(3), CInteger(AllBits - One), AllBits})
+						{
+							DMibTestPath("Mantissa {}"_f << Mantissa);
+							for (aint Sign = 0; Sign < 2; ++Sign)
+							{
+								DMibTestPath("Sign {}"_f << Sign);
+								_Value.f_SetAllBits(Sign, tf_CFloat::fs_GetExponentBits(CInteger(tf_CFloat::mc_MantissaBits + Offset)), Mantissa);
+								_Emulated.f_SetAsInteger(_Value.f_GetAsInteger());
+
+								DMibExpect(CUnsignedInteger(_Emulated.f_Floor().f_GetAsInteger()), ==, CUnsignedInteger(_Value.f_Floor().f_GetAsInteger()));
+								DMibExpect(CUnsignedInteger(_Emulated.f_Ceil().f_GetAsInteger()), ==, CUnsignedInteger(_Value.f_Ceil().f_GetAsInteger()));
+							}
+						}
+					}
+				}
+			;
+
+			fCheck("fp32", fp32(), CIEEEFloat32Emu());
+			fCheck("fp64", fp64(), CIEEEFloat64Emu());
+
+			CIEEEFloat8Emu const Half = CIEEEFloat8Emu::fs_Half();
+
+			DMibExpect((-Half).f_Ceil().f_GetAsInteger(), ==, (-CIEEEFloat8Emu::fs_Zero()).f_GetAsInteger());
+			DMibExpect(Half.f_Ceil().f_GetAsInteger(), ==, CIEEEFloat8Emu::fs_One().f_GetAsInteger());
+			DMibExpect((-Half).f_Floor().f_GetAsInteger(), ==, (-CIEEEFloat8Emu::fs_One()).f_GetAsInteger());
+			DMibExpect(Half.f_Floor().f_GetAsInteger(), ==, CIEEEFloat8Emu::fs_Zero().f_GetAsInteger());
 		};
 #if !defined(DCompiler_MSVC_Workaround) && !defined(DCompiler_clang_cl) && !defined(DPlatformFamily_Linux)
 		DMibTestCategory("Compare Emulate")
