@@ -25,6 +25,11 @@ namespace NMib::NNumeric
 		return 2.0f;
 	}
 
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::fsp_RoundAddend()
+	{
+		return 0x1.fffffep-2f;
+	}
+
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat32::fp_Set_0()
 	{
 		mp_DataStorage = 0.0f;
@@ -511,6 +516,46 @@ namespace NMib::NNumeric
 		pfp32 ToLoad = mp_DataStorage;
 		return (CIEEEFloat32::CUnsignedInteger)ToLoad;
 	}
+
+#if !defined(DCompiler_MSVC)
+	// On arm64 the round builtin handles ties away from zero in any rounding mode. The addition on other targets
+	// requires round-to-nearest and a separately rounded input. Fusing it with a preceding multiply can change a tie.
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CInteger CIEEEFloat32::f_ToIntRound() const
+	{
+#	if DMibFloatConstexprEnabled
+		if_consteval
+		{
+			return CEmulatedFloat(*this).f_ToIntRound();
+		}
+		else
+#	endif
+		{
+#	if defined(DArchitecture_arm64) || defined(DArchitecture_arm64e)
+			return static_cast<CInteger>(__builtin_roundf(mp_DataStorage));
+#	else
+			return static_cast<CInteger>(mp_DataStorage + __builtin_copysignf(fsp_RoundAddend().mp_DataStorage, mp_DataStorage));
+#	endif
+		}
+	}
+
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CUnsignedInteger CIEEEFloat32::f_ToUnsignedIntRound() const
+	{
+#	if DMibFloatConstexprEnabled
+		if_consteval
+		{
+			return CEmulatedFloat(*this).f_ToUnsignedIntRound();
+		}
+		else
+#	endif
+		{
+#	if defined(DArchitecture_arm64) || defined(DArchitecture_arm64e)
+			return static_cast<CUnsignedInteger>(__builtin_roundf(mp_DataStorage));
+#	else
+			return static_cast<CUnsignedInteger>(mp_DataStorage + fsp_RoundAddend().mp_DataStorage);
+#	endif
+		}
+	}
+#endif
 
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::f_Floor() const
 	{

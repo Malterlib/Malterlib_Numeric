@@ -12,6 +12,7 @@
 #include <Mib/Numeric/fp1024>
 #include <Mib/Numeric/fp2048>
 #include <Mib/Numeric/fp4096>
+#include <Mib/Numeric/CustomFloat>
 
 #include <cmath>
 #include <limits>
@@ -50,6 +51,12 @@ namespace
 
 		template <typename t_CFloat>
 		struct TCDivide
+		{
+			void operator () ();
+		};
+
+		template <typename t_CFloat>
+		struct TCRound
 		{
 			void operator () ();
 		};
@@ -145,6 +152,105 @@ namespace
 			DMibExpect(f_Cnv(fg_FNegQNan<t_CFloat>()), !=, f_Cnv(fp64::fs_NegQNan()));
 			DMibExpect(f_Cnv(fg_FNegSNan<t_CFloat>()), !=, f_Cnv(fp64::fs_NegSNan()));
 		};
+	}
+
+	template <typename t_CFloat>
+	void CFloat_Tests::TCRound<t_CFloat>::operator () ()
+	{
+		using CInteger = typename t_CFloat::CInteger;
+		using CUnsignedInteger = typename t_CFloat::CUnsignedInteger;
+
+		constexpr aint c_MantissaBits = t_CFloat::mc_MantissaBits;
+		constexpr aint c_MaxExponent = (aint(1) << (t_CFloat::mc_ExponentBits - 1)) - 1;
+
+		auto fCheck = [&](NMib::NStr::CStr const &_Desc, t_CFloat const &_Value, CInteger const &_Expected)
+			{
+				DMibTestPath(_Desc);
+				DMibExpectTrue(_Value.f_ToIntRound() == _Expected);
+				DMibExpectTrue((-_Value).f_ToIntRound() == CInteger(-_Expected));
+				DMibExpectTrue(_Value.f_ToUnsignedIntRound() == CUnsignedInteger(_Expected));
+			}
+		;
+
+		// _Mantissa excludes the implicit leading bit.
+		auto fCheckBits = [&](NMib::NStr::CStr const &_Desc, aint _Exponent, CInteger const &_Mantissa, CInteger const &_Expected)
+			{
+				if (_Exponent > c_MaxExponent || _Exponent >= aint(sizeof(CInteger) * 8 - 1))
+					return;
+
+				t_CFloat Value;
+				Value.f_SetAllBits(0, t_CFloat::fs_GetExponentBits(CInteger(_Exponent)), _Mantissa);
+
+				fCheck(_Desc, Value, _Expected);
+			}
+		;
+
+		CInteger const One(1);
+		CInteger const MantissaRange = One << c_MantissaBits;
+
+		fCheck("Zero", t_CFloat(fp64(0.0)), CInteger(0));
+		fCheck("Quarter", t_CFloat(fp64(0.25)), CInteger(0));
+		fCheckBits("LargestBelowHalf", -2, MantissaRange - One, CInteger(0));
+		fCheck("Half", t_CFloat(fp64(0.5)), CInteger(1));
+		fCheckBits("SmallestAboveHalf", -1, One, CInteger(1));
+		fCheckBits("LargestBelowOne", -1, MantissaRange - One, CInteger(1));
+		fCheck("One", t_CFloat(fp64(1.0)), CInteger(1));
+		fCheckBits("LargestBelowOneAndHalf", 0, (MantissaRange >> 1) - One, CInteger(1));
+		fCheck("OneAndHalf", t_CFloat(fp64(1.5)), CInteger(2));
+		fCheck("TwoAndHalf", t_CFloat(fp64(2.5)), CInteger(3));
+		fCheck("ThreeAndHalf", t_CFloat(fp64(3.5)), CInteger(4));
+
+		if constexpr (c_MaxExponent >= c_MantissaBits) // The rounded value must fit in the float
+			fCheckBits("LargestWithHalf", c_MantissaBits - 1, MantissaRange - One, MantissaRange);
+		fCheckBits("LargestOddWithFractions", c_MantissaBits - 1, MantissaRange - CInteger(2), MantissaRange - One);
+		fCheckBits("SmallestWithoutFractions", c_MantissaBits, CInteger(0), MantissaRange);
+		fCheckBits("OddWithoutFractions", c_MantissaBits, One, MantissaRange + One);
+		fCheckBits("LargestOdd", c_MantissaBits, MantissaRange - One, MantissaRange + (MantissaRange - One));
+		fCheckBits("Large", c_MantissaBits + 2, One, (MantissaRange + One) << 2);
+
+		{
+			DMibTestPath("LargestDenormal");
+			aint volatile ExponentBits = 0; // Read the exponent at runtime to check how truncation handles large shift counts
+			t_CFloat Value;
+			Value.f_SetAllBits(0, CInteger(aint(ExponentBits)), MantissaRange - One);
+
+			DMibExpectTrue(Value.f_ToIntRoundTowardZero() == CInteger(0));
+			DMibExpectTrue(Value.f_ToUnsignedIntRoundTowardZero() == CUnsignedInteger(0));
+		}
+
+		constexpr aint c_LowestExponent = t_CFloat::mc_StorageBits - 1;
+
+		if constexpr (c_LowestExponent <= c_MaxExponent)
+		{
+			DMibTestPath("Lowest");
+			t_CFloat Value;
+			Value.f_SetAllBits(1, t_CFloat::fs_GetExponentBits(CInteger(c_LowestExponent)), CInteger(0));
+
+			CInteger const HalfOfLowest = -(One << (c_LowestExponent - 1));
+			CInteger const Lowest = HalfOfLowest + HalfOfLowest;
+
+			DMibExpectTrue(Value.f_ToInt() == Lowest);
+			DMibExpectTrue(Value.f_ToIntRound() == Lowest);
+		}
+
+		if constexpr (c_LowestExponent <= c_MaxExponent)
+		{
+			DMibTestPath("Unsigned");
+			CInteger const ExponentBits = t_CFloat::fs_GetExponentBits(CInteger(c_LowestExponent));
+			t_CFloat Smallest;
+			Smallest.f_SetAllBits(0, ExponentBits, CInteger(0));
+			t_CFloat Largest;
+			Largest.f_SetAllBits(0, ExponentBits, MantissaRange - One);
+
+			CUnsignedInteger const UnsignedOne(1);
+			CUnsignedInteger const ExpectedSmallest = UnsignedOne << c_LowestExponent;
+			CUnsignedInteger const ExpectedLargest = ((UnsignedOne << (c_MantissaBits + 1)) - UnsignedOne) << (c_LowestExponent - c_MantissaBits);
+
+			DMibExpectTrue(Smallest.f_ToUnsignedInt() == ExpectedSmallest);
+			DMibExpectTrue(Smallest.f_ToUnsignedIntRound() == ExpectedSmallest);
+			DMibExpectTrue(Largest.f_ToUnsignedInt() == ExpectedLargest);
+			DMibExpectTrue(Largest.f_ToUnsignedIntRound() == ExpectedLargest);
+		}
 	}
 
 	template <typename t_CFloat>
@@ -957,6 +1063,251 @@ namespace
 		DMibTestCategory("Constants")
 		{
 			fs_TestAll<TCConstants>();
+		};
+		DMibTestSuite("Round")
+		{
+			fs_TestAll<TCRound>();
+
+			// In this format 0.5 is subnormal and 4 is representable only as an integer.
+			auto fCheckEmu8 = [](NMib::NStr::CStr const &_Desc, aint _Exponent, aint _Mantissa, aint _Expected)
+				{
+					DMibTestPath("fp8Emu " + _Desc);
+					CIEEEFloat8Emu Value;
+					Value.f_SetAllBits(0, _Exponent, _Mantissa);
+
+					DMibExpect(aint(Value.f_ToIntRound()), ==, _Expected);
+					DMibExpect(aint((-Value).f_ToIntRound()), ==, -_Expected);
+					DMibExpect(aint(Value.f_ToUnsignedIntRound()), ==, _Expected);
+				}
+			;
+
+			DMibExpectTrue(fp64(CIEEEFloat8Emu::fs_Half()) == fp64(0.5));
+			DMibExpectTrue(CIEEEFloat8Emu::fs_Half() + CIEEEFloat8Emu::fs_Half() == CIEEEFloat8Emu::fs_One());
+
+			fCheckEmu8("Zero", 0, 0, 0);
+			fCheckEmu8("LargestBelowHalf", 0, 15, 0);
+			fCheckEmu8("Half", 0, 16, 1);
+			fCheckEmu8("One", 1, 0, 1);
+			fCheckEmu8("LargestBelowOneAndHalf", 1, 15, 1);
+			fCheckEmu8("OneAndHalf", 1, 16, 2);
+			fCheckEmu8("LargestBelowTwoAndHalf", 2, 7, 2);
+			fCheckEmu8("TwoAndHalf", 2, 8, 3);
+			fCheckEmu8("LargestBelowThreeAndHalf", 2, 23, 3);
+			fCheckEmu8("ThreeAndHalf", 2, 24, 4);
+			fCheckEmu8("Largest", 2, 31, 4);
+
+			auto fCheckNegative = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _LargestBelowHalf)
+				{
+					DMibTestPath("Negative " + _Desc);
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					DMibExpectTrue((-_LargestBelowHalf).f_ToUnsignedIntRound() == CUnsignedInteger(0));
+					DMibExpectTrue((-tf_CFloat::fs_Zero()).f_ToUnsignedIntRound() == CUnsignedInteger(0));
+				}
+			;
+
+			fCheckNegative("fp32", fp32(0x1.fffffep-2f));
+			fCheckNegative("fp32Emu", CIEEEFloat32Emu(fp32(0x1.fffffep-2f)));
+			fCheckNegative("fp64", fp64(0x1.fffffffffffffp-2));
+			fCheckNegative("fp64Emu", CIEEEFloat64Emu(fp64(0x1.fffffffffffffp-2)));
+
+			// Both truncation and alignment with the rounding addend can require a shift count wider than aint.
+			auto fCheckTiny = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Value)
+				{
+					DMibTestPath("Tiny " + _Desc);
+					using CInteger = typename tf_CFloat::CInteger;
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					auto fCheckZero = [&](NMib::NStr::CStr const &_Desc, CInteger const &_ExponentBits, CInteger const &_Mantissa)
+						{
+							DMibTestPath(_Desc);
+							_Value.f_SetAllBits(0, _ExponentBits, _Mantissa);
+
+							DMibExpectTrue(_Value.f_ToIntRoundTowardZero() == CInteger(0));
+							DMibExpectTrue(_Value.f_ToUnsignedIntRoundTowardZero() == CUnsignedInteger(0));
+							DMibExpectTrue(_Value.f_ToIntRound() == CInteger(0));
+							DMibExpectTrue((-_Value).f_ToIntRound() == CInteger(0));
+							DMibExpectTrue(_Value.f_ToUnsignedIntRound() == CUnsignedInteger(0));
+							DMibExpectTrue((-_Value).f_ToUnsignedIntRound() == CUnsignedInteger(0));
+						}
+					;
+
+					CInteger const One(1);
+
+					fCheckZero("SmallestNormal", One, CInteger(0));
+					fCheckZero("SmallestDenormal", CInteger(0), One);
+
+					// The gap from the addend's exponent of -2 is 2^nBits - 1, which narrows to -1 in nBits signed bits.
+					for (aint nBits : {32, 64})
+					{
+						if (nBits < tf_CFloat::mc_ExponentBits - 1)
+							fCheckZero("Truncated to " + NMib::NStr::CStr::fs_ToStr(nBits), tf_CFloat::fs_GetExponentBits(-((One << nBits) + One)), CInteger(0));
+					}
+				}
+			;
+
+			fCheckTiny("fp512", fp512());
+			fCheckTiny("64 exponent bits", NMib::NNumeric::TCFloat<1, 64, 63, 0>());
+			fCheckTiny("96 exponent bits", NMib::NNumeric::TCFloat<1, 96, 31, 0>());
+
+			// The exponent of infinity fits in int64, but computing it via 2^63 would overflow signed arithmetic.
+			using CLargeExponent = NMib::NNumeric::TCFloat<0, 63, 1, 0>;
+
+			DMibExpect(CLargeExponent::fs_One().f_ToIntRound(), ==, CLargeExponent::CInteger(1));
+			DMibExpect(CLargeExponent::fs_One().f_ToUnsignedIntRound(), ==, CLargeExponent::CUnsignedInteger(1));
+
+			// The native sign bit is padding in this signless format.
+			using CPadded = NMib::NNumeric::TCFloat<0, 8, 23, 1, pfp32>;
+
+			DMibExpect(CPadded(1.0f).f_GetAsInteger(), ==, CPadded::CUnsignedInteger(0x3f800000));
+			DMibExpect(CPadded(-1.0f).f_GetAsInteger(), ==, CPadded::CUnsignedInteger(0x3f800000));
+
+			using CLargeInteger = NMib::NNumeric::TCFloat<1, 8, 23, 32, pfp32>;
+
+			DMibExpect(CLargeInteger(1.0f).f_GetAsInteger(), ==, CLargeInteger::CUnsignedInteger(0x3f800000));
+
+			auto fHasNativeBits = []<typename tf_CFloat>(tf_CFloat const &_Value, typename tf_CFloat::CUnsignedInteger const &_Bits)
+				{
+					using CNative = typename tf_CFloat::CImplicitFloat;
+					constexpr umint c_nBytes = std::numeric_limits<CNative>::digits == 64 ? 10 : sizeof(CNative);
+					static_assert(sizeof(_Bits) < c_nBytes);
+
+					uint8 Expected[c_nBytes] = {};
+					memcpy(Expected, &_Bits, sizeof(_Bits));
+
+					return memcmp(&_Value.f_Get(), Expected, c_nBytes) == 0;
+				}
+			;
+
+			// In these cases, setters preserve other bits within CUnsignedInteger, including TCFloat padding, and zero any native value bytes beyond it.
+			auto fCheckSetters = [&]<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Value)
+				{
+					DMibTestPath("Setters " + _Desc);
+
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					auto fIsChanged = [&](tf_CFloat const &_Float, CUnsignedInteger const &_ChangedBits) -> bool
+						{
+							if constexpr (sizeof(CUnsignedInteger) < sizeof(typename tf_CFloat::CImplicitFloat))
+								return fHasNativeBits(_Float, _Value.f_GetAsInteger() ^ _ChangedBits);
+							else
+							{
+								constexpr umint c_nBytes = sizeof(typename tf_CFloat::CImplicitFloat);
+								static_assert(c_nBytes <= 8, "A bytewise comparison of native fp80 would include indeterminate padding");
+
+								uint8 Expected[c_nBytes];
+								memcpy(Expected, &_Value.f_Get(), c_nBytes);
+
+								uint8 Changed[c_nBytes];
+								memcpy(Changed, &_ChangedBits, c_nBytes);
+
+								for (umint iByte = 0; iByte < c_nBytes; ++iByte)
+									Expected[iByte] ^= Changed[iByte];
+
+								return memcmp(&_Float.f_Get(), Expected, c_nBytes) == 0;
+							}
+						}
+					;
+
+					CUnsignedInteger const Change(5);
+					CUnsignedInteger const MantissaBits(_Value.f_GetMantissaBits());
+					tf_CFloat Mantissa = _Value;
+					Mantissa.f_SetMantissaBits(MantissaBits ^ Change);
+
+					DMibExpectTrue(CUnsignedInteger(Mantissa.f_GetMantissaBits()) == (MantissaBits ^ Change));
+					DMibExpectTrue(fIsChanged(Mantissa, Change << tf_CFloat::mc_MantissaBitPos));
+
+					Mantissa.f_SetMantissaBits(MantissaBits);
+
+					DMibExpectTrue(fIsChanged(Mantissa, CUnsignedInteger(0)));
+
+					CUnsignedInteger const ExponentBits(_Value.f_GetExponentBits());
+					tf_CFloat Exponent = _Value;
+					Exponent.f_SetExponentBits(ExponentBits ^ Change);
+
+					DMibExpectTrue(CUnsignedInteger(Exponent.f_GetExponentBits()) == (ExponentBits ^ Change));
+					DMibExpectTrue(fIsChanged(Exponent, Change << tf_CFloat::mc_ExponentBitPos));
+
+					Exponent.f_SetExponentBits(ExponentBits);
+
+					DMibExpectTrue(fIsChanged(Exponent, CUnsignedInteger(0)));
+				}
+			;
+
+			fCheckSetters("Padding", NMib::NNumeric::TCFloat<0, 8, 16, 8, pfp32>(0x1.002468p0f));
+			fCheckSetters("Large integer", CLargeInteger(1.0f));
+			fCheckSetters("Negative large integer", CLargeInteger(-1.25f));
+
+			auto fCheckSet = [&]<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Value, typename tf_CFloat::CUnsignedInteger _Bits)
+				{
+					DMibTestPath("Set " + _Desc);
+					_Value.f_SetAsInteger(_Bits);
+					tf_CFloat const Constructed(_Bits, NMib::EConstexprInitialization_Force);
+
+					DMibExpectTrue(_Value.f_GetAsInteger() == _Bits);
+					DMibExpectTrue(fHasNativeBits(_Value, _Bits));
+					DMibExpectTrue(fHasNativeBits(Constructed, _Bits));
+				}
+			;
+
+			using CSmallIntegerFp64 = NMib::NNumeric::TCFloat<1, 8, 23, 0, pfp64>;
+
+			fCheckSet("fp64", CSmallIntegerFp64(-1.0), 0);
+			fCheckSet("fp64 bits", CSmallIntegerFp64(1.0), 0x3f800000);
+
+#ifdef DMibPCanDo_fp80
+			// These integers cover only part of the ten value bytes. Inspect the bytes without interpreting the result as an fp80.
+			using CSmallInteger = NMib::NNumeric::TCFloat<0, 8, 56, 0, pfp80>;
+			using CSmallerInteger = NMib::NNumeric::TCFloat<0, 8, 24, 0, pfp80>;
+
+			DMibExpect(CSmallInteger(1.0L).f_GetAsInteger(), ==, CSmallInteger::CUnsignedInteger(0x8000000000000000));
+			DMibExpect(CSmallerInteger(1.0L + 0x1p-63L).f_GetAsInteger(), ==, CSmallerInteger::CUnsignedInteger(1));
+
+			fCheckSetters("Small integer", CSmallInteger(1.0L));
+			fCheckSetters("Smaller integer", CSmallerInteger(1.0L + 0x1p-63L));
+			fCheckSet("fp80", CSmallInteger(-1.0L), 0);
+			fCheckSet("fp80 bits", CSmallInteger(1.0L), 0x3f800000);
+
+			using CConst = NMib::NNumeric::TCFloat<1, 15, 63, gc_FloatPaddingBits_fp80, pfp80 const>;
+
+			DMibExpectTrue(CConst(1.0L).f_GetAsInteger() == fp80(1.0L).f_GetAsInteger());
+#endif
+
+#if defined(DMibPCanDo_fp80) && !defined(DMibPCanDo_int128)
+			// On this target the result has 96 bits and native integer casts stop at 64.
+			auto fCheckFp80 = [](NMib::NStr::CStr const &_Desc, pfp80 _Value, fp80::CInteger const &_Expected)
+				{
+					DMibTestPath("fp80 " + _Desc);
+					fp80 Value(_Value);
+
+					DMibExpectTrue(Value.f_ToInt() == _Expected);
+					DMibExpectTrue(Value.f_ToIntRound() == _Expected);
+
+					if (_Value >= 0)
+					{
+						DMibExpectTrue(Value.f_ToUnsignedInt() == fp80::CUnsignedInteger(_Expected));
+						DMibExpectTrue(Value.f_ToUnsignedIntRound() == fp80::CUnsignedInteger(_Expected));
+					}
+				}
+			;
+
+			fp80::CInteger const One(1);
+
+			fCheckFp80("2^63 - 1", 0x1p63L - 1, (One << 63) - One);
+			fCheckFp80("2^63", 0x1p63L, One << 63);
+			fCheckFp80("2^64 - 1", 0x1p64L - 1, (One << 64) - One);
+			fCheckFp80("2^64", 0x1p64L, One << 64);
+			fCheckFp80("Below 2^95", 0x1p95L - 0x1p31L, ((One << 64) - One) << 31);
+			fCheckFp80("-2^63", -0x1p63L, -(One << 63));
+			fCheckFp80("Below -2^63", -0x1p63L - 1, -(One << 63) - One);
+			fCheckFp80("-2^95", -0x1p95L, -(One << 94) - (One << 94));
+
+			fp80::CUnsignedInteger const UnsignedOne(1);
+
+			DMibExpectTrue(fp80(0x1p95L).f_ToUnsignedInt() == UnsignedOne << 95);
+			DMibExpectTrue(fp80(0x1p95L).f_ToUnsignedIntRound() == UnsignedOne << 95);
+			DMibExpectTrue(fp80(0x1p96L - 0x1p32L).f_ToUnsignedInt() == ((UnsignedOne << 64) - UnsignedOne) << 32);
+#endif
 		};
 		DMibTestSuite("Multiply")
 		{

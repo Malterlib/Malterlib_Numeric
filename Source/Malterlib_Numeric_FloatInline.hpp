@@ -14,8 +14,12 @@ namespace NMib::NNumeric
 	{
 		if constexpr (mc_bIsBuiltIn)
 		{
-			CDataStorage Return;
-			memcpy(&Return, &_Data, sizeof(Return));
+			constexpr umint c_nBytes = fg_Min(sizeof(CDataStorage), sizeof(_Data));
+
+			NTraits::TCRemoveQualifiers<CDataStorage> Return(0);
+
+			memcpy(&Return, &_Data, c_nBytes);
+
 			return Return;
 		}
 		else
@@ -26,7 +30,14 @@ namespace NMib::NNumeric
 	inline_always void TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fp_SetIntegerData(CUnsignedInteger _Data)
 	{
 		if constexpr (mc_bIsBuiltIn)
-			memcpy(&mp_DataStorage, &_Data, sizeof(mp_DataStorage));
+		{
+			constexpr umint c_nBytes = fg_Min(sizeof(CDataStorage), sizeof(_Data));
+
+			if constexpr (c_nBytes < sizeof(CDataStorage))
+				mp_DataStorage = 0; // Zero any value bytes beyond the end of _Data
+
+			memcpy(&mp_DataStorage, &_Data, c_nBytes);
+		}
 		else
 			mp_DataStorage = _Data;
 	}
@@ -37,8 +48,17 @@ namespace NMib::NNumeric
 	{
 		if constexpr (mc_bIsBuiltIn)
 		{
-			CUnsignedInteger Return;
-			memcpy(&Return, &mp_DataStorage, sizeof(Return));
+#ifdef DMibPCanDo_fp80
+			constexpr umint c_nValueBytes = NTraits::cIsSameUnqualified<t_CImplicitFloat, pfp80> ? 10 : sizeof(CDataStorage); // Native fp80 padding can be indeterminate
+#else
+			constexpr umint c_nValueBytes = sizeof(CDataStorage);
+#endif
+			constexpr umint c_nBytes = fg_Min(c_nValueBytes, sizeof(CUnsignedInteger));
+
+			CUnsignedInteger Return(0);
+
+			memcpy(&Return, &mp_DataStorage, c_nBytes);
+
 			return Return;
 		}
 		else
@@ -49,20 +69,10 @@ namespace NMib::NNumeric
 	inline_always auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fp_GetMaskedIntegerData() const
 		-> CUnsignedInteger
 	{
-		if constexpr (mc_bIsBuiltIn)
-		{
-			CUnsignedInteger Return;
-			memcpy(&Return, &mp_DataStorage, sizeof(Return));
-
-			if constexpr (mc_PaddingBits != 0)
-				return Return & ((CUnsignedInteger(1) << mc_PaddingBitPos) - CUnsignedInteger(1));
-			else
-				return Return;
-		}
-		else if constexpr (mc_PaddingBits != 0)
-			return mp_DataStorage & ((CUnsignedInteger(1) << mc_PaddingBitPos) - CUnsignedInteger(1));
+		if constexpr (mc_PaddingBits != 0)
+			return fp_GetIntegerData() & ((CUnsignedInteger(1) << mc_PaddingBitPos) - CUnsignedInteger(1));
 		else
-			return mp_DataStorage;
+			return fp_GetIntegerData();
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>

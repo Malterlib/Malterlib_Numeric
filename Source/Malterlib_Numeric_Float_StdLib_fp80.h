@@ -50,6 +50,7 @@ namespace NMib::NNumeric
 	template <> DMibFloatConstexpr inline_small CIEEEFloat80 CIEEEFloat80::fs_Half();
 	template <> DMibFloatConstexpr inline_small CIEEEFloat80 CIEEEFloat80::fs_One();
 	template <> DMibFloatConstexpr inline_small CIEEEFloat80 CIEEEFloat80::fs_Two();
+	template <> DMibFloatConstexpr inline_small CIEEEFloat80 CIEEEFloat80::fsp_RoundAddend();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat80::fp_Set_0();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat80::fp_Set_0_5();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat80::fp_Set_1();

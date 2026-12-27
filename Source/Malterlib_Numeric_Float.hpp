@@ -16,7 +16,12 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr void TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fp_Set_0_5()
 	{
-		f_SetAllBits(0, fs_GetExponentBits(-1), 0);
+		static_assert(mc_ExponentBits >= 2, "fp_Set_0_5 requires at least two exponent bits");
+
+		if constexpr (mc_ExponentBits > 2)
+			f_SetAllBits(0, fs_GetExponentBits(-1), 0);
+		else
+			f_SetAllBits(0, 0, fg_Convert<CInteger>(1) << (mc_MantissaBits - 1)); // With two exponent bits, 0.5 is subnormal
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -776,7 +781,7 @@ namespace NMib::NNumeric
 		constexpr CInteger c_ExponentBias = (CInteger(1) << (aint)(mc_ExponentBits - 1)) - CInteger(1);
 		constexpr CInteger c_MinExponent = CInteger(1) - c_ExponentBias;
 
-		constexpr CInteger c_MaxExponent = (CInteger(1) << (aint)(mc_ExponentBits)) - c_ExponentBias - CInteger(1);
+		constexpr CInteger c_MaxExponent = CInteger(1) << (aint)(mc_ExponentBits - 1);
 
 		if (Exponent < c_MinExponent)
 		{
@@ -954,27 +959,22 @@ namespace NMib::NNumeric
 		return mp_DataStorage;
 	}
 
-	// Do nothing in default constructor
-
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_ToInt() const -> CInteger
 	{
-		aint Exp = fg_Convert<aint>(f_GetExponent()) - mc_MantissaBits;
+		CExponentDifference const Exp = fg_Convert<CExponentDifference>(f_GetExponent()) - fg_Convert<CExponentDifference>(mc_MantissaBits);
 
 		CInteger Ret;
-		if (Exp >= 0)
-			Ret = f_GetMantissa() << Exp;
-		else
-		{
-			Exp = -Exp;
-			if (Exp >= sizeof(CInteger) * 8)
-				return 0;
 
-			Ret = f_GetMantissa() >> Exp;
-		}
+		if (Exp >= 0)
+			Ret = f_GetMantissa() << fg_Convert<aint>(Exp);
+		else if (Exp <= -fg_Convert<CExponentDifference>(aint(sizeof(CInteger) * 8)))
+			return 0;
+		else
+			Ret = f_GetMantissa() >> fg_Convert<aint>(-Exp);
 
 		if (f_GetSignBits() != 0)
-			return -Ret;
+			return fg_Convert<CInteger>(fg_Convert<CUnsignedInteger>(0) - fg_Convert<CUnsignedInteger>(Ret)); // Negating the minimum signed integer would overflow
 		else
 			return Ret;
 	}
@@ -983,31 +983,66 @@ namespace NMib::NNumeric
 	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_ToUnsignedInt() const
 		-> CUnsignedInteger
 	{
-		aint Exp = fg_Convert<aint>(f_GetExponent()) - mc_MantissaBits;
+		CExponentDifference const Exp = fg_Convert<CExponentDifference>(f_GetExponent()) - fg_Convert<CExponentDifference>(mc_MantissaBits);
 
 		if (Exp >= 0)
-			return fg_Convert<CUnsignedInteger>(f_GetMantissa()) << Exp;
+			return fg_Convert<CUnsignedInteger>(f_GetMantissa()) << fg_Convert<aint>(Exp);
+		else if (Exp <= -fg_Convert<CExponentDifference>(aint(sizeof(CInteger) * 8)))
+			return 0;
 		else
-			return fg_Convert<CUnsignedInteger>(f_GetMantissa()) >> (-Exp);
+			return fg_Convert<CUnsignedInteger>(f_GetMantissa()) >> fg_Convert<aint>(-Exp);
 	}
 
+	// Add this to the magnitude before truncating to round ties away from zero. Adding 0.5 can round the sum itself
+	// to the wrong integer, both just below 0.5 and at odd integers too large to have a fractional part.
+	// With two exponent bits, 0.5 is subnormal and can be added directly. A single mantissa bit would round 3 + 0.5 to infinity.
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fsp_RoundAddend() -> TCFloat
+	{
+		TCFloat Addend;
+
+		if constexpr (mc_ExponentBits > 2)
+		{
+			// Include the explicit integer bit in formats that store it.
+			static constexpr CUnsignedInteger c_One(1);
+			static constexpr CUnsignedInteger c_ExponentBits = (c_One << aint(mc_ExponentBits - 1)) - CUnsignedInteger(3); // Biased exponent for -2
+			static constexpr CUnsignedInteger c_LowerBits = (c_One << aint(mc_MantissaBits + mc_UnusedBits)) - c_One;
+			static constexpr CUnsignedInteger c_Bits = (c_ExponentBits << aint(mc_ExponentBitPos)) | c_LowerBits;
+
+			Addend.fp_SetIntegerData(c_Bits);
+		}
+		else
+		{
+			static_assert(mc_MantissaBits >= 2, "Rounding with two exponent bits requires at least two mantissa bits");
+
+			Addend.fp_Set_0_5();
+		}
+
+		return Addend;
+	}
+
+	// Round to the nearest integer, with ties away from zero. The result must fit in CInteger.
+	// Native floating-point addition and subtraction assume a separately rounded input and round-to-nearest with ties to even.
+	// MSVC uses this path for fp32 and fp64 during Windows startup. Their fs_Zero implementations must avoid
+	// a cache whose destructor would have to be registered before the C runtime is ready.
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_ToIntRound() const -> CInteger
 	{
 		if (*this < fs_Zero())
-			return (*this - fs_Half()).f_ToInt();
+			return (*this - fsp_RoundAddend()).f_ToInt();
 		else
-			return (*this + fs_Half()).f_ToInt();
+			return (*this + fsp_RoundAddend()).f_ToInt();
 	}
 
+	// As for f_ToIntRound, but the result must fit in CUnsignedInteger. Negative inputs that round to zero are valid.
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_ToUnsignedIntRound() const
 		-> CUnsignedInteger
 	{
 		if (*this < fs_Zero())
-			return (*this - fs_Half()).f_ToUnsignedInt();
+			return (*this - fsp_RoundAddend()).f_ToUnsignedInt();
 		else
-			return (*this + fs_Half()).f_ToUnsignedInt();
+			return (*this + fsp_RoundAddend()).f_ToUnsignedInt();
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -1175,8 +1210,10 @@ namespace NMib::NNumeric
 
 		if (Exponent0 > Exponent1)
 		{
-			aint Diff = fg_Convert<aint>(Exponent0 - Exponent1);
+			// Clamp before narrowing to aint so a large exponent gap cannot look small.
+			aint Diff = fg_Convert<aint>(fg_Min(CInteger(Exponent0 - Exponent1), fg_Convert<CInteger>(aint(mc_MantissaBits + 2))));
 			CDoubleInteger NewMantissa;
+
 			if (Diff > aint(mc_MantissaBits + 1))
 			{
 				if (Sign0 != 0)
@@ -1220,8 +1257,9 @@ namespace NMib::NNumeric
 		}
 		else
 		{
-			aint Diff = fg_Convert<aint>(Exponent1 - Exponent0);
+			aint Diff = fg_Convert<aint>(fg_Min(CInteger(Exponent1 - Exponent0), fg_Convert<CInteger>(aint(mc_MantissaBits + 2))));
 			CDoubleInteger NewMantissa;
+
 			if (Diff > aint(mc_MantissaBits + 1))
 			{
 				if (Sign1 != 0)

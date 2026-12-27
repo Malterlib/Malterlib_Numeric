@@ -25,6 +25,11 @@ namespace NMib::NNumeric
 		return 2.0l;
 	}
 
+	template <> DMibFloatConstexpr inline_small CIEEEFloat80 CIEEEFloat80::fsp_RoundAddend()
+	{
+		return 0x1.fffffffffffffffep-2L;
+	}
+
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat80::fp_Set_0()
 	{
 		mp_DataStorage = 0.0l;
@@ -594,6 +599,17 @@ namespace NMib::NNumeric
 #ifdef DMibPCanDo_int128
 		return int128(ToLoad);
 #else
+		static_assert(mc_StorageBits == 96);
+
+		// The native cast is limited to int64 but the result has 96 bits. The magnitude check also sends -2^63 through emulation.
+		if (__builtin_fabsl(ToLoad) >= 0x1p63L && ToLoad >= -0x1p95L && ToLoad < 0x1p95L)
+		{
+			CEmulatedFloat Emulated;
+			Emulated.f_SetAsInteger(f_GetAsInteger());
+
+			return Emulated.f_ToInt();
+		}
+
 		return int64(ToLoad);
 #endif
 	}
@@ -604,6 +620,14 @@ namespace NMib::NNumeric
 #ifdef DMibPCanDo_int128
 		return uint128(ToLoad);
 #else
+		if (ToLoad >= 0x1p64L && ToLoad < 0x1p96L)
+		{
+			CEmulatedFloat Emulated;
+			Emulated.f_SetAsInteger(f_GetAsInteger());
+
+			return Emulated.f_ToUnsignedInt();
+		}
+
 		return uint64(ToLoad);
 #endif
 	}

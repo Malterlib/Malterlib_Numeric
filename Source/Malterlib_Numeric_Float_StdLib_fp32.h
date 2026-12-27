@@ -58,6 +58,7 @@ namespace NMib::NNumeric
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::fs_Half();
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::fs_One();
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::fs_Two();
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::fsp_RoundAddend();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat32::fp_Set_0();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat32::fp_Set_0_5();
 	template <> DMibFloatConstexpr inline_small void CIEEEFloat32::fp_Set_1();
@@ -145,6 +146,10 @@ namespace NMib::NNumeric
 
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CInteger CIEEEFloat32::f_ToInt() const;
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CUnsignedInteger CIEEEFloat32::f_ToUnsignedInt() const;
+#if !defined(DCompiler_MSVC)
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CInteger CIEEEFloat32::f_ToIntRound() const;
+	template <> DMibFloatConstexpr inline_small CIEEEFloat32::CUnsignedInteger CIEEEFloat32::f_ToUnsignedIntRound() const;
+#endif
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::f_Floor() const;
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::f_Ceil() const;
 	template <> DMibFloatConstexpr inline_small CIEEEFloat32 CIEEEFloat32::f_Abs() const;
