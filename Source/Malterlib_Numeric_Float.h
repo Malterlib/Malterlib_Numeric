@@ -506,9 +506,12 @@ namespace NMib::NNumeric
 	protected: // NOLINT(malterlib-member-order): the private section comes first for CDoubleIntegerRaw, which the public declarations use
 		using CDataStorage = TCConditional<mc_bIsBuiltIn, t_CImplicitFloat, CUnsignedInteger>;
 		using CExponentDifference = TCConditional<(mc_ExponentBits < sizeof(aint) * 8), aint, TCConditional<(mc_ExponentBits < 64), int64, CInteger>>; // Holds exponent minus mantissa width
+		using CSumInteger = TCConditional<(sizeof(CDoubleInteger) > 8 && mc_MantissaBits + 5 < NMib::NPrivate::gc_nBits<CInteger>), CInteger, CDoubleInteger>;
 
 		static inline_always CDataStorage fsp_IntegerDataToStorage(CUnsignedInteger _Data);
 		static DMibFloatInlineS TCFloat fsp_RoundAddend();
+		static DMibFloatInlineS CSumInteger fsp_ShiftRightSticky(CSumInteger const &_Mantissa, aint _nBits, aint _nZeroBits);
+		DMibFloatConstexpr TCFloat &fp_AddMagnitude(TCFloat const &_Value, bool _bNegative);
 		DMibFloatConstexpr TCFloat fp_GetQuietNaN() const;
 		inline_always void fp_SetIntegerData(CUnsignedInteger _Data);
 		inline_always CUnsignedInteger fp_GetIntegerData() const;

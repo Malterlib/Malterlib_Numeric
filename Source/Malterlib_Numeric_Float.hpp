@@ -1139,12 +1139,42 @@ namespace NMib::NNumeric
 	||______________________________________________________________________________________________||
 	\************************************************************************************************/
 
+	// Shift right and fold any discarded one bits into the low bit for rounding.
+	// _nZeroBits must be a lower bound on the number of trailing zeros in _Mantissa.
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
-	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::operator += (TCFloat const &_Value)
+	DMibFloatInlineS auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fsp_ShiftRightSticky
+		(
+			CSumInteger const &_Mantissa
+			, aint _nBits
+			, aint _nZeroBits
+		)
+		-> CSumInteger
+	{
+		if (_nBits == 0)
+			return _Mantissa;
+
+		if (_nBits <= _nZeroBits) [[likely]]
+			return _Mantissa >> _nBits;
+
+		CSumInteger Shifted = _Mantissa >> _nBits;
+
+		if ((Shifted << _nBits) != _Mantissa)
+			Shifted |= CSumInteger(1);
+
+		return Shifted;
+	}
+
+	// Pass the sign separately so subtraction works even when _Value has no sign field. Signless formats store the magnitude of the result.
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fp_AddMagnitude
+		(
+			TCFloat const &_Value
+			, bool _bNegative
+		)
 		-> TCFloat &
 	{
-		CInteger Sign0 = f_GetSignBits();
-		CInteger Sign1 = _Value.f_GetSignBits();
+		CInteger Sign0 = f_GetSignBits() != 0 ? CInteger(1) : CInteger(0);
+		CInteger Sign1 = _bNegative ? CInteger(1) : CInteger(0);
 		CInteger Exponent0;
 		CInteger Exponent1;
 		CInteger MantissaGet0;
@@ -1160,15 +1190,11 @@ namespace NMib::NNumeric
 			else if (_Value.f_IsNan())
 				Sign = Sign1;
 			if (Sign)
-			{
 				*this = fs_NegQNan();
-				return *this;
-			}
 			else
-			{
 				*this = fs_QNan();
-				return *this;
-			}
+
+			return *this;
 		}
 
 		if (f_IsInfinity())
@@ -1176,145 +1202,125 @@ namespace NMib::NNumeric
 			if (_Value.f_IsInfinity() && Sign0 != Sign1)
 			{
 				*this = fs_NegQNan();
+
 				return *this;
 			}
+
 			if (Sign0)
-			{
 				*this = fs_NegInf();
-				return *this;
-			}
 			else
-			{
 				*this = fs_Inf();
-				return *this;
-			}
+
+			return *this;
 		}
 		else if (_Value.f_IsInfinity())
 		{
 			if (Sign1)
-			{
 				*this = fs_NegInf();
-				return *this;
-			}
 			else
-			{
 				*this = fs_Inf();
-				return *this;
-			}
+
+			return *this;
 		}
 
-		CDoubleInteger Mantissa0 = CDoubleInteger(MantissaGet0) << 2;
-		CDoubleInteger Mantissa1 = CDoubleInteger(MantissaGet1) << 2;
+		// Just below a power of two the spacing can halve. Even there, an operand smaller than a quarter of the
+		// spacing above the larger magnitude cannot change the rounded result. Compare before narrowing the gap to aint.
+		CInteger const IgnoredDiff = fg_Convert<CInteger>(aint(mc_MantissaBits + 3));
+		bool const bFirstLarger = Exponent0 > Exponent1;
+		CInteger const ExponentDiff = bFirstLarger ? CInteger(Exponent0 - Exponent1) : CInteger(Exponent1 - Exponent0);
 
-		if (Exponent0 > Exponent1)
+		if (ExponentDiff >= IgnoredDiff)
 		{
-			// Clamp before narrowing to aint so a large exponent gap cannot look small.
-			aint Diff = fg_Convert<aint>(fg_Min(CInteger(Exponent0 - Exponent1), fg_Convert<CInteger>(aint(mc_MantissaBits + 2))));
-			CDoubleInteger NewMantissa;
-
-			if (Diff > aint(mc_MantissaBits + 1))
+			if (!bFirstLarger)
 			{
-				if (Sign0 != 0)
-					NewMantissa = -Mantissa0;
-				else
-					NewMantissa = Mantissa0;
+				*this = _Value;
+
+				if ((_Value.f_GetSignBits() != 0) != _bNegative)
+					f_SetSignBits(Sign1);
 			}
+
+			return *this;
+		}
+
+		aint const Diff = fg_Convert<aint>(ExponentDiff);
+
+		// If alignment discards bits, subtraction can require at most one left shift to normalize the result.
+		// Keep an extra bit for that shift in addition to the guard and sticky bits.
+		constexpr aint c_ExtraBits = 3;
+		static_assert(mc_MantissaBits + c_ExtraBits + 2 < NMib::NPrivate::gc_nBits<CSumInteger>, "CSumInteger must hold the sign, carry, leading bit, mantissa and rounding bits");
+
+		CSumInteger Mantissa0 = CSumInteger(MantissaGet0) << c_ExtraBits;
+		CSumInteger Mantissa1 = CSumInteger(MantissaGet1) << c_ExtraBits;
+
+		CSumInteger NewMantissa;
+
+		if (bFirstLarger)
+		{
+			Exponent1 = Exponent0;
+
+			if (Sign0 != 0)
+				NewMantissa = -Mantissa0;
 			else
-			{
-				if (Sign0 != 0)
-					NewMantissa = -Mantissa0;
-				else
-					NewMantissa = Mantissa0;
+				NewMantissa = Mantissa0;
 
-				if (Sign1 != 0)
-					NewMantissa -= (Mantissa1 >> Diff);
-				else
-					NewMantissa += (Mantissa1 >> Diff);
-			}
-
-			if (NewMantissa < 0)
-			{
-				NewMantissa = -NewMantissa;
-				Sign0 = 1;
-			}
+			if (Sign1 != 0)
+				NewMantissa -= fsp_ShiftRightSticky(Mantissa1, Diff, c_ExtraBits);
 			else
-				Sign0 = 0;
-
-			if (NewMantissa == 0)
-				Exponent0 = 0;
-			else
-			{
-				constexpr auto c_ExpectedMantissa = (CDoubleInteger(1) << (aint)(mc_MantissaBits + 2));
-				while (NewMantissa < c_ExpectedMantissa)
-				{
-					NewMantissa <<= 1;
-					--Exponent0;
-				}
-			}
-			f_SetAllRound(Sign0, Exponent0, NewMantissa, 2);
+				NewMantissa += fsp_ShiftRightSticky(Mantissa1, Diff, c_ExtraBits);
 		}
 		else
 		{
-			aint Diff = fg_Convert<aint>(fg_Min(CInteger(Exponent1 - Exponent0), fg_Convert<CInteger>(aint(mc_MantissaBits + 2))));
-			CDoubleInteger NewMantissa;
-
-			if (Diff > aint(mc_MantissaBits + 1))
-			{
-				if (Sign1 != 0)
-					NewMantissa = -Mantissa1;
-				else
-					NewMantissa = Mantissa1;
-			}
+			if (Sign1 != 0)
+				NewMantissa = -Mantissa1;
 			else
-			{
-				if (Sign1 != 0)
-					NewMantissa = -Mantissa1;
-				else
-					NewMantissa = Mantissa1;
+				NewMantissa = Mantissa1;
 
-				if (Sign0 != 0)
-					NewMantissa -= (Mantissa0 >> Diff);
-				else
-					NewMantissa += (Mantissa0 >> Diff);
-			}
-
-			if (NewMantissa < 0)
-			{
-				NewMantissa = -NewMantissa;
-				Sign0 = 1;
-			}
-			else if (Mantissa1)
-				Sign0 = 0;
+			if (Sign0 != 0)
+				NewMantissa -= fsp_ShiftRightSticky(Mantissa0, Diff, c_ExtraBits);
 			else
-				Sign0 = Sign0 && Sign1;
-
-			if (NewMantissa == 0)
-				Exponent1 = 0;
-			else
-			{
-				constexpr auto c_ExpectedMantissa = (CDoubleInteger(1) << (aint)(mc_MantissaBits + 2));
-
-				while (NewMantissa < c_ExpectedMantissa)
-				{
-					NewMantissa <<= 1;
-					--Exponent1;
-				}
-			}
-
-			f_SetAllRound(Sign0, Exponent1, NewMantissa, 2);
+				NewMantissa += fsp_ShiftRightSticky(Mantissa0, Diff, c_ExtraBits);
 		}
+
+		if (NewMantissa < 0)
+		{
+			NewMantissa = -NewMantissa;
+			Sign0 = 1;
+		}
+		else if (Mantissa1)
+			Sign0 = 0;
+		else
+			Sign0 = Sign0 && Sign1;
+
+		if (NewMantissa == 0)
+			Exponent1 = 0;
+		else
+		{
+			constexpr auto c_ExpectedMantissa = (CSumInteger(1) << (aint)(mc_MantissaBits + c_ExtraBits));
+
+			while (NewMantissa < c_ExpectedMantissa)
+			{
+				NewMantissa <<= 1;
+				--Exponent1;
+			}
+		}
+
+		f_SetAllRound(Sign0, Exponent1, fg_Convert<CDoubleUnsignedInteger>(NewMantissa), c_ExtraBits);
+
 		return *this;
+	}
+
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::operator += (TCFloat const &_Value)
+		-> TCFloat &
+	{
+		return fp_AddMagnitude(_Value, _Value.f_GetSignBits() != 0);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::operator -= (TCFloat const &_Value)
 		-> TCFloat &
 	{
-		TCFloat Temp = _Value;
-		if (!Temp.f_IsNan())
-			Temp.f_SetSignBits(!Temp.f_GetSignBits());
-		*this += Temp;
-		return *this;
+		return fp_AddMagnitude(_Value, (_Value.f_GetSignBits() != 0) == _Value.f_IsNan()); // Subtraction preserves the sign of a NaN
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>

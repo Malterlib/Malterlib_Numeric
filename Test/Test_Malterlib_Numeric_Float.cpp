@@ -78,6 +78,12 @@ namespace
 		};
 
 		template <typename t_CFloat>
+		struct TCAddRounding
+		{
+			void operator () ();
+		};
+
+		template <typename t_CFloat>
 		struct TCInvalid
 		{
 			void operator () ();
@@ -266,6 +272,83 @@ namespace
 			DMibExpectTrue(Smallest.f_ToUnsignedIntRound() == ExpectedSmallest);
 			DMibExpectTrue(Largest.f_ToUnsignedInt() == ExpectedLargest);
 			DMibExpectTrue(Largest.f_ToUnsignedIntRound() == ExpectedLargest);
+		}
+	}
+
+	template <typename t_CFloat>
+	void CFloat_Tests::TCAddRounding<t_CFloat>::operator () ()
+	{
+		using CInteger = typename t_CFloat::CInteger;
+
+		constexpr aint c_MantissaBits = t_CFloat::mc_MantissaBits;
+		constexpr aint c_MinExponent = 2 - (aint(1) << (t_CFloat::mc_ExponentBits - 1));
+
+		// fValue constructs only normal operands. Some of these exponents are too small for fp8.
+		if constexpr (c_MinExponent <= -(c_MantissaBits + 3))
+		{
+			CInteger const LastBit(1);
+			CInteger const AllBits = (LastBit << c_MantissaBits) - LastBit;
+
+			auto fValue = [](aint _Exponent, CInteger const &_Mantissa)
+				{
+					t_CFloat Value;
+					Value.f_SetAllBits(0, t_CFloat::fs_GetExponentBits(CInteger(_Exponent)), _Mantissa);
+
+					return Value;
+				}
+			;
+
+			auto fCheck = [&](NMib::NStr::CStr const &_Desc, t_CFloat const &_Left, t_CFloat const &_Right, t_CFloat const &_Expected)
+				{
+					DMibTestPath(_Desc);
+					DMibExpectTrue(_Left + _Right == _Expected);
+					DMibExpectTrue(_Right + _Left == _Expected);
+					DMibExpectTrue(-_Left - _Right == -_Expected);
+					DMibExpectTrue(-_Right - _Left == -_Expected);
+				}
+			;
+
+			t_CFloat const One = t_CFloat::fs_One();
+			t_CFloat const AboveOne = fValue(0, LastBit);
+			t_CFloat const TwoAboveOne = fValue(0, LastBit + LastBit);
+			t_CFloat const BelowOne = fValue(-1, AllBits);
+
+			// Adding Half to 1 gives an exact tie.
+			t_CFloat const Half = fValue(-(c_MantissaBits + 1), CInteger(0));
+			t_CFloat const AboveHalf = fValue(-(c_MantissaBits + 1), LastBit);
+			t_CFloat const BelowHalf = fValue(-(c_MantissaBits + 2), AllBits);
+
+			fCheck("One + BelowHalf", One, BelowHalf, One);
+			fCheck("One + Half", One, Half, One);
+			fCheck("One + AboveHalf", One, AboveHalf, AboveOne);
+			fCheck("AboveOne + BelowHalf", AboveOne, BelowHalf, AboveOne);
+			fCheck("AboveOne + Half", AboveOne, Half, TwoAboveOne);
+			fCheck("AboveOne + AboveHalf", AboveOne, AboveHalf, TwoAboveOne);
+
+			fCheck("AboveOne - BelowHalf", AboveOne, -BelowHalf, AboveOne);
+			fCheck("AboveOne - Half", AboveOne, -Half, One);
+			fCheck("AboveOne - AboveHalf", AboveOne, -AboveHalf, One);
+
+			// Below 1 the spacing halves, so subtracting Quarter gives a tie.
+			t_CFloat const Quarter = fValue(-(c_MantissaBits + 2), CInteger(0));
+			t_CFloat const AboveQuarter = fValue(-(c_MantissaBits + 2), LastBit);
+			t_CFloat const BelowQuarter = fValue(-(c_MantissaBits + 3), AllBits);
+			t_CFloat const ThreeEighths = fValue(-(c_MantissaBits + 2), LastBit << (c_MantissaBits - 1));
+
+			fCheck("One - BelowQuarter", One, -BelowQuarter, One);
+			fCheck("One - Quarter", One, -Quarter, One);
+			fCheck("One - AboveQuarter", One, -AboveQuarter, BelowOne);
+			fCheck("One - ThreeEighths", One, -ThreeEighths, BelowOne);
+			fCheck("One - Half", One, -Half, BelowOne);
+
+			DMibExpectTrue(AboveOne - BelowHalf == AboveOne);
+			DMibExpectTrue(AboveOne - Half == One);
+			DMibExpectTrue(AboveOne - AboveHalf == One);
+			DMibExpectTrue(One - BelowQuarter == One);
+			DMibExpectTrue(One - Quarter == One);
+			DMibExpectTrue(One - AboveQuarter == BelowOne);
+			DMibExpectTrue(One - ThreeEighths == BelowOne);
+			DMibExpectTrue(One - Half == BelowOne);
 		}
 	}
 
@@ -1852,6 +1935,61 @@ namespace
 				DMibExpectTrue(CIEEEFloat32Emu::fs_Two().f_Pow(-Power) == CIEEEFloat32Emu::fs_Zero());
 				DMibExpectTrue((-Power).f_Exp2() == CIEEEFloat32Emu::fs_Zero());
 			}
+		};
+		DMibTestSuite("Add Rounding")
+		{
+			fs_TestAll<TCAddRounding>();
+		};
+		DMibTestSuite("Add With Several Sign Bits")
+		{
+			using CTwoSignBits = NMib::NNumeric::TCFloat<2, 5, 9, 0>;
+			CTwoSignBits const One = CTwoSignBits::fs_One();
+			CTwoSignBits const Two = CTwoSignBits::fs_Two();
+			CTwoSignBits const Infinity = CTwoSignBits::fs_Inf();
+
+			auto fNegative = [](CTwoSignBits _Value)
+				{
+					_Value.f_SetSignBits(1);
+
+					return _Value;
+				}
+			;
+
+			DMibExpect((One + One).f_GetAsInteger(), ==, Two.f_GetAsInteger());
+			DMibExpect((fNegative(One) + fNegative(One)).f_GetAsInteger(), ==, fNegative(Two).f_GetAsInteger());
+			DMibExpect((One - Two).f_GetAsInteger(), ==, fNegative(One).f_GetAsInteger());
+			DMibExpect((One + fNegative(One)).f_GetAsInteger(), ==, CTwoSignBits::fs_Zero().f_GetAsInteger());
+			DMibExpect((Infinity + Infinity).f_GetAsInteger(), ==, Infinity.f_GetAsInteger());
+			DMibExpect((fNegative(Infinity) + fNegative(Infinity)).f_GetAsInteger(), ==, fNegative(Infinity).f_GetAsInteger());
+		};
+		DMibTestSuite("Subtract Signless")
+		{
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Value)
+				{
+					DMibTestPath(_Desc);
+					tf_CFloat const Zero = tf_CFloat::fs_Zero();
+					tf_CFloat const One = tf_CFloat::fs_One();
+					tf_CFloat const Two = tf_CFloat::fs_Two();
+					tf_CFloat const Tiny = tf_CFloat::fs_Smallest();
+
+					DMibExpectTrue(Two - One == One);
+					DMibExpectTrue(One - One == Zero);
+					DMibExpectTrue(One - Two == One);
+					DMibExpectTrue(One - Zero == One);
+					DMibExpectTrue(Zero - One == One);
+					DMibExpectTrue(One - Tiny == One);
+					DMibExpectTrue((tf_CFloat::fs_Inf() - tf_CFloat::fs_Inf()).f_IsNan());
+					DMibExpectTrue((One - tf_CFloat::fs_QNan()).f_IsNan());
+
+					_Value = Two;
+					_Value -= _Value;
+
+					DMibExpectTrue(_Value == Zero);
+				}
+			;
+
+			fCheck("32 bits", NMib::NNumeric::TCFloat<0, 8, 24, 0>());
+			fCheck("64 bits", NMib::NNumeric::TCFloat<0, 11, 53, 0>());
 		};
 		DMibTestSuite("Multiply")
 		{
