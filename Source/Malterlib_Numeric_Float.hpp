@@ -1174,17 +1174,9 @@ namespace NMib::NNumeric
 		f_GetNormalized(Exponent0, MantissaGet0);
 		_Value.f_GetNormalized(Exponent1, MantissaGet1);
 
-		if (f_IsNan() || _Value.f_IsNan())
+		if (f_IsNan() || _Value.f_IsNan()) [[unlikely]]
 		{
-			CInteger Sign = Sign0 ^ Sign1;
-			if (f_IsNan())
-				Sign = Sign0;
-			else if (_Value.f_IsNan())
-				Sign = Sign1;
-			if (Sign)
-				*this = fs_NegQNan();
-			else
-				*this = fs_QNan();
+			*this = (f_IsNan() ? *this : _Value).fp_GetQuietNaN();
 
 			return *this;
 		}
@@ -1312,7 +1304,7 @@ namespace NMib::NNumeric
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::operator -= (TCFloat const &_Value)
 		-> TCFloat &
 	{
-		return fp_AddMagnitude(_Value, (_Value.f_GetSignBits() != 0) == _Value.f_IsNan()); // Subtraction preserves the sign of a NaN
+		return fp_AddMagnitude(_Value, _Value.f_GetSignBits() == 0);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -1330,22 +1322,11 @@ namespace NMib::NNumeric
 		f_GetNormalized(Exponent0, MantissaGet0);
 		_Value.f_GetNormalized(Exponent1, MantissaGet1);
 
-		if (f_IsNan() || _Value.f_IsNan())
+		if (f_IsNan() || _Value.f_IsNan()) [[unlikely]]
 		{
-			if (f_IsNan())
-				Sign = Sign0;
-			else if (_Value.f_IsNan())
-				Sign = Sign1;
-			if (Sign)
-			{
-				*this = fs_NegQNan();
-				return *this;
-			}
-			else
-			{
-				*this = fs_QNan();
-				return *this;
-			}
+			*this = (f_IsNan() ? *this : _Value).fp_GetQuietNaN();
+
+			return *this;
 		}
 
 		if (_Value.f_IsInfinity())
@@ -1446,22 +1427,11 @@ namespace NMib::NNumeric
 		f_GetNormalized(Exponent0, MantissaGet0);
 		_Value.f_GetNormalized(Exponent1, MantissaGet1);
 
-		if (f_IsNan() || _Value.f_IsNan())
+		if (f_IsNan() || _Value.f_IsNan()) [[unlikely]]
 		{
-			if (f_IsNan())
-				Sign = Sign0;
-			else if (_Value.f_IsNan())
-				Sign = Sign1;
-			if (Sign)
-			{
-				*this = fs_NegQNan();
-				return *this;
-			}
-			else
-			{
-				*this = fs_QNan();
-				return *this;
-			}
+			*this = (f_IsNan() ? *this : _Value).fp_GetQuietNaN();
+
+			return *this;
 		}
 
 		if (_Value.f_IsInfinity() || f_IsInfinity())
@@ -1640,19 +1610,14 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_LogN() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
 		if (f_GetSignBits())
 		{
 			if (*this == fs_Zero())
 				return fs_NegInf();
 			else
 				return fs_NegQNan();
-		}
-		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
 		}
 		if (*this == fs_One())
 			return fs_Zero();
@@ -1685,19 +1650,14 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Log10() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
 		if (f_GetSignBits())
 		{
 			if (*this == fs_Zero())
 				return fs_NegInf();
 			else
 				return fs_NegQNan();
-		}
-		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
 		}
 		if (*this == fs_One())
 			return fs_Zero();
@@ -1730,26 +1690,14 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Log2() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
 		if (f_GetSignBits())
 		{
 			if (*this == fs_Zero())
 				return fs_NegInf();
 			else
 				return fs_NegQNan();
-		}
-		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
-		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
 		}
 		if (*this == fs_One())
 			return fs_Zero();
@@ -1871,6 +1819,8 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Sqrt() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
 		if (f_GetSignBits() != 0)
 		{
 			if (*this == fs_Zero())
@@ -1881,8 +1831,6 @@ namespace NMib::NNumeric
 			return fs_Zero();
 		else if (*this == fs_Inf())
 			return fs_Inf();
-		else if (f_IsNan())
-			return fs_QNan();
 		CInternalFloat Temp = *this;
 		CInternalFloat Prev = Temp;
 		CInternalFloat Two = fs_Two();
@@ -1999,14 +1947,10 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Floor() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
+
 		TCFloat Temp = *this;
-		if (Temp.f_IsNan())
-		{
-			if (Temp.f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
 		CInteger Exponent = f_GetExponent();
 		if (Exponent > CInteger(mc_MantissaBits + 1))
 		{
@@ -2052,14 +1996,10 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Ceil() const -> TCFloat
 	{
+		if (f_IsNan())
+			return fp_GetQuietNaN();
+
 		TCFloat Temp = *this;
-		if (Temp.f_IsNan())
-		{
-			if (Temp.f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
 		CInteger Exponent = f_GetExponent();
 		if (Exponent > CInteger(mc_MantissaBits + 1))
 		{

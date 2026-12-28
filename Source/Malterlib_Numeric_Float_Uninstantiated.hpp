@@ -133,18 +133,16 @@ namespace NMib::NNumeric
 			}
 			else
 			{
-				// Align the quiet bit at the top of the destination mantissa and retain the payload bits that fit.
+				// A change in sign, exponent or mantissa width quiets a signaling NaN. A change in padding alone preserves the quiet bit.
 				CInteger Payload;
 
 				if constexpr (uaint(COtherFloat::mc_MantissaBits) > uaint(mc_MantissaBits))
-				{
 					Payload = fg_Convert<CInteger>(Other.f_GetMantissaBits() >> (uaint(COtherFloat::mc_MantissaBits) - uaint(mc_MantissaBits)));
-
-					if (Payload == 0)
-						Payload = 1; // A zero mantissa would encode infinity. In a one-bit mantissa this also sets the quiet bit.
-				}
 				else
 					Payload = fg_Convert<CInteger>(Other.f_GetMantissaBits()) << (uaint(mc_MantissaBits) - uaint(COtherFloat::mc_MantissaBits));
+
+				if constexpr (COtherFloat::mc_SignBits != mc_SignBits || COtherFloat::mc_ExponentBits != mc_ExponentBits || COtherFloat::mc_MantissaBits != mc_MantissaBits)
+					Payload |= CInteger(1) << aint(mc_MantissaBits - 1);
 
 				f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), Payload);
 
@@ -386,6 +384,40 @@ namespace NMib::NNumeric
 		return COperationType(*this).f_ArcTan(COperationType(_Source));
 	}
 
+	// For x^0 and 1^x, return 1 unless x is a signaling NaN. Test for zero and one after conversion because
+	// rounding can produce either value. Check the original x because conversion may have quieted it.
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	template <typename tf_CResult, typename tf_CBase, typename tf_CPower>
+	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fsp_MixedPow
+		(
+			tf_CBase const &_Base
+			, tf_CPower const &_Power
+		)
+		-> tf_CResult
+	{
+		auto fOneOrNaN = [](auto const &_Operand) -> tf_CResult
+			{
+				if (!_Operand.f_IsSNan())
+					return tf_CResult::fs_One();
+
+				tf_CResult NaN(_Operand);
+				NaN.f_SetMantissaBits(NaN.f_GetMantissaBits() | (typename tf_CResult::CInteger(1) << aint(tf_CResult::mc_MantissaBits - 1)));
+
+				return NaN;
+			}
+		;
+
+		tf_CResult const &Base = _Base;
+		tf_CResult const &Power = _Power;
+
+		if (Power == tf_CResult::fs_Zero())
+			return fOneOrNaN(_Base);
+		if (Base == tf_CResult::fs_One())
+			return fOneOrNaN(_Power);
+
+		return Base.f_Pow(Power);
+	}
+
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	template <aint tf_SignBits, aint tf_ExponentBits, aint tf_MantissaBits, aint tf_PaddingBits, typename tf_CImplicitFloat, bool tf_bDummyOptimize, typename tf_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Exp
@@ -402,7 +434,15 @@ namespace NMib::NNumeric
 			>
 		;
 
-		return COperationType(*this).f_Exp(COperationType(_Base));
+		if constexpr
+		(
+			NTraits::cIsSame<TCFloat, NMib::NNumeric::TCFloat<tf_SignBits, tf_ExponentBits, tf_MantissaBits, tf_PaddingBits, tf_CImplicitFloat, tf_bDummyOptimize, tf_CIntegerStorage>>
+		)
+		{
+			return f_Exp(_Base);
+		}
+		else
+			return fsp_MixedPow<COperationType>(_Base, *this);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -440,7 +480,15 @@ namespace NMib::NNumeric
 			>
 		;
 
-		return COperationType(*this).f_Pow(COperationType(_Power));
+		if constexpr
+		(
+			NTraits::cIsSame<TCFloat, NMib::NNumeric::TCFloat<tf_SignBits, tf_ExponentBits, tf_MantissaBits, tf_PaddingBits, tf_CImplicitFloat, tf_bDummyOptimize, tf_CIntegerStorage>>
+		)
+		{
+			return f_Pow(_Power);
+		}
+		else
+			return fsp_MixedPow<COperationType>(*this, _Power);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>

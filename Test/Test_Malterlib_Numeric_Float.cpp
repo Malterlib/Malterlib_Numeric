@@ -70,6 +70,28 @@ namespace
 		}
 	;
 
+	struct CPayloadNaN64
+	{
+		ch8 const *m_pName;
+		uint64 m_Bits;
+	};
+
+	// Restore the fp32 mantissa after conversion so the test input can still be a signaling NaN.
+	template <typename tf_CFloat>
+	tf_CFloat fg_FromFloat32Bits(uint32 _Bits)
+	{
+		static_assert(tf_CFloat::mc_MantissaBits >= CIEEEFloat32Emu::mc_MantissaBits, "The test format must hold all 23 mantissa bits of an fp32 NaN");
+
+		CIEEEFloat32Emu Value;
+		Value.f_SetAsInteger(_Bits);
+		tf_CFloat Result(Value);
+
+		if (Value.f_IsNan())
+			Result.f_SetMantissaBits(typename tf_CFloat::CUnsignedInteger(Value.f_GetMantissaBits()) << aint(tf_CFloat::mc_MantissaBits - CIEEEFloat32Emu::mc_MantissaBits));
+
+		return Result;
+	}
+
 	struct CFloat_Tests : public NMib::NTest::CTest
 	{
 		template <typename t_CFloat>
@@ -1673,6 +1695,8 @@ namespace
 					using CToInteger = typename tf_CTo::CInteger;
 
 					using CFromInteger = typename tf_CFrom::CInteger;
+					constexpr bool c_bSameSign = tf_CTo::mc_SignBits == tf_CFrom::mc_SignBits;
+					constexpr bool c_bSameFormat = c_bSameSign && tf_CTo::mc_ExponentBits == tf_CFrom::mc_ExponentBits && tf_CTo::mc_MantissaBits == tf_CFrom::mc_MantissaBits;
 
 					tf_CTo const Quiet = tf_CFrom::fs_QNan();
 					tf_CTo const NegativeQuiet = tf_CFrom::fs_NegQNan();
@@ -1682,7 +1706,8 @@ namespace
 					DMibExpectTrue(Quiet.f_GetSignBits() == CToInteger(0));
 					DMibExpectTrue(NegativeQuiet.f_IsQNan());
 					DMibExpectTrue(NegativeQuiet.f_GetSignBits() == CToInteger(1));
-					DMibExpectTrue(Signaling.f_IsSNan());
+					DMibExpect(Signaling.f_IsSNan(), ==, c_bSameFormat);
+					DMibExpect(Signaling.f_IsQNan(), ==, !c_bSameFormat);
 
 					if constexpr (tf_CTo::mc_MantissaBits >= tf_CFrom::mc_MantissaBits)
 					{
@@ -1704,7 +1729,7 @@ namespace
 
 						DMibExpectTrue(fConvert(QuietBit) == fExpected(QuietBit));
 						DMibExpectTrue(fConvert(QuietBit | CFromInteger(1)) == fExpected(QuietBit | CFromInteger(1)));
-						DMibExpectTrue(fConvert(CFromInteger(1)) == fExpected(CFromInteger(1)));
+						DMibExpectTrue(fConvert(CFromInteger(1)) == fExpected(c_bSameFormat ? CFromInteger(1) : CFromInteger(QuietBit | CFromInteger(1))));
 					}
 				}
 			;
@@ -1714,6 +1739,48 @@ namespace
 			fCheckNan("fp64Emu to fp256", CIEEEFloat64Emu(), fp256());
 			fCheckNan("fp64Emu to fp32Emu", CIEEEFloat64Emu(), CIEEEFloat32Emu());
 			fCheckNan("fp32 to fp32Emu", fp32(), CIEEEFloat32Emu());
+
+			// Adding or removing just the sign field counts as a format change.
+			using CSignless = NMib::NNumeric::TCFloat<0, 8, 23, 0>;
+
+			DMibExpectTrue(CSignless(CIEEEFloat32Emu::fs_SNan()).f_IsQNan());
+			DMibExpectTrue(CIEEEFloat32Emu(CSignless::fs_SNan()).f_IsQNan());
+
+			// Some payloads lose all their set bits when narrowed to fp32. The quiet bit must still distinguish the result from infinity.
+			constexpr CPayloadNaN64 c_NaNs[] =
+				{
+					{"SignalingNaN", 0x7ff0000840000001}
+					, {"NegativeSignalingNaN", 0xfff4000000000001}
+					, {"SignalingNaN without the highest bits", 0x7ff0000000000001}
+					, {"QuietNaN", 0x7ff8000840000001}
+					, {"NegativeQuietNaN without other high bits", 0xfff8000000000001}
+				}
+			;
+
+			for (auto &[pName, Bits] : c_NaNs)
+			{
+				DMibTestPath(NMib::NStr::CStr("Native fp64 ") + pName);
+				fp64 NaN;
+				NaN.f_SetAsInteger(Bits);
+				CIEEEFloat64Emu EmulatedNaN;
+				EmulatedNaN.f_SetAsInteger(Bits);
+
+				pfp64 const volatile Wide = NaN.f_Get();
+				fp32 const Narrow(pfp32{static_cast<pfp32>(Wide)});
+
+				DMibExpect(CIEEEFloat32Emu(EmulatedNaN).f_GetAsInteger(), ==, Narrow.f_GetAsInteger());
+				DMibExpect(fp32(NaN).f_GetAsInteger(), ==, Narrow.f_GetAsInteger());
+			}
+
+			for (auto &[pName, Bits] : gc_PayloadNaNs)
+			{
+				DMibTestPath(NMib::NStr::CStr("Native fp32 ") + pName);
+				pfp32 const volatile Narrow = fg_FromFloat32Bits<fp32>(Bits).f_Get();
+				fp64 const Wide(pfp64{static_cast<pfp64>(Narrow)});
+
+				DMibExpect(CIEEEFloat64Emu(fg_FromFloat32Bits<CIEEEFloat32Emu>(Bits)).f_GetAsInteger(), ==, Wide.f_GetAsInteger());
+				DMibExpect(fp64(fg_FromFloat32Bits<fp32>(Bits)).f_GetAsInteger(), ==, Wide.f_GetAsInteger());
+			}
 
 			CIEEEFloat64Emu QuietNan;
 			QuietNan.f_SetAsInteger(0x7ff8000000000000);
@@ -1784,15 +1851,10 @@ namespace
 			{
 				DMibTestPath(NMib::NStr::CStr("Exp ") + pName);
 
-				fp32 NaN;
-				NaN.f_SetAsInteger(Bits);
-				CIEEEFloat32Emu EmulatedNaN;
-				EmulatedNaN.f_SetAsInteger(Bits);
-
-				fCheckExpNaN("fp32", NaN);
-				fCheckExpNaN("fp32Emu", EmulatedNaN);
-				fCheckExpNaN("fp64Emu", CIEEEFloat64Emu(EmulatedNaN));
-				fCheckExpNaN("fp128", fp128(EmulatedNaN));
+				fCheckExpNaN("fp32", fg_FromFloat32Bits<fp32>(Bits));
+				fCheckExpNaN("fp32Emu", fg_FromFloat32Bits<CIEEEFloat32Emu>(Bits));
+				fCheckExpNaN("fp64Emu", fg_FromFloat32Bits<CIEEEFloat64Emu>(Bits));
+				fCheckExpNaN("fp128", fg_FromFloat32Bits<fp128>(Bits));
 			}
 
 			for (auto &[pName, Bits] : gc_PayloadNaNs)
@@ -2399,6 +2461,234 @@ namespace
 				DMibExpect(EmulatedTwo.f_Log(EmulatedNaN).f_GetAsInteger(), ==, Bits | 0x400000);
 				DMibExpect(NaN.f_Log(fp32::fs_Two()).f_GetAsInteger(), ==, Bits | 0x400000);
 				DMibExpect(fp32::fs_Two().f_Log(NaN).f_GetAsInteger(), ==, Bits | 0x400000);
+			}
+		};
+		DMibTestSuite("NaN Operands")
+		{
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float)
+				{
+					DMibTestPath(_Desc);
+					constexpr bool c_bBuiltIn = cIsSame<tf_CFloat, fp32>;
+
+					auto fIsKept = [](tf_CFloat _NaN, tf_CFloat const &_Result) -> bool
+						{
+							using CInteger = typename tf_CFloat::CInteger;
+							_NaN.f_SetMantissaBits(_NaN.f_GetMantissaBits() | (CInteger(1) << aint(tf_CFloat::mc_MantissaBits - 1)));
+
+							return _Result.f_GetAsInteger() == _NaN.f_GetAsInteger();
+						}
+					;
+
+					auto fCheckOperators = [&](tf_CFloat const &_Left, tf_CFloat const &_Right, tf_CFloat const &_Expected)
+						{
+							DMibExpectTrue(fIsKept(_Expected, _Left + _Right));
+							DMibExpectTrue(fIsKept(_Expected, _Left - _Right));
+							DMibExpectTrue(fIsKept(_Expected, _Left * _Right));
+							DMibExpectTrue(fIsKept(_Expected, _Left / _Right));
+
+							tf_CFloat Sum = _Left;
+							Sum += _Right;
+							tf_CFloat Difference = _Left;
+							Difference -= _Right;
+							tf_CFloat Product = _Left;
+							Product *= _Right;
+							tf_CFloat Quotient = _Left;
+							Quotient /= _Right;
+
+							DMibExpectTrue(fIsKept(_Expected, Sum));
+							DMibExpectTrue(fIsKept(_Expected, Difference));
+							DMibExpectTrue(fIsKept(_Expected, Product));
+							DMibExpectTrue(fIsKept(_Expected, Quotient));
+						}
+					;
+
+					for (auto &[pName, Bits] : gc_PayloadNaNs)
+					{
+						DMibTestPath(pName);
+						tf_CFloat const NaN = fg_FromFloat32Bits<tf_CFloat>(Bits);
+
+						DMibExpectTrue(fIsKept(NaN, NaN.f_Sqrt()));
+						DMibExpectTrue(fIsKept(NaN, NaN.f_Floor()));
+						DMibExpectTrue(fIsKept(NaN, NaN.f_Ceil()));
+
+						if (!c_bBuiltIn || NaN.f_IsQNan()) // Native logarithms on macOS can leave a signaling NaN unchanged
+						{
+							DMibExpectTrue(fIsKept(NaN, NaN.f_LogN()));
+							DMibExpectTrue(fIsKept(NaN, NaN.f_Log10()));
+							DMibExpectTrue(fIsKept(NaN, NaN.f_Log2()));
+						}
+
+						// The fp32 encodings of 1.5, negative zero and positive infinity.
+						for (uint32 OtherBits : {0x3fc00000u, 0x80000000u, 0x7f800000u})
+						{
+							DMibTestPath(NMib::NStr::CStr::fs_ToStr(fg_FromFloat32Bits<fp32>(OtherBits)));
+							tf_CFloat const Other = fg_FromFloat32Bits<tf_CFloat>(OtherBits);
+
+							{
+								DMibTestPath("Left");
+								fCheckOperators(NaN, Other, NaN);
+							}
+							{
+								DMibTestPath("Right");
+								fCheckOperators(Other, NaN, NaN);
+							}
+						}
+
+						// Native instructions may propagate either operand when both are NaNs.
+						if (c_bBuiltIn)
+							continue;
+
+						for (auto &[pRightName, RightBits] : gc_PayloadNaNs)
+						{
+							DMibTestPath(NMib::NStr::CStr("And ") + pRightName);
+							fCheckOperators(NaN, fg_FromFloat32Bits<tf_CFloat>(RightBits ^ 0x30), NaN);
+						}
+					}
+				}
+			;
+
+			fCheck("fp32", fp32());
+			fCheck("fp32Emu", CIEEEFloat32Emu());
+			fCheck("fp64Emu", CIEEEFloat64Emu());
+			fCheck("fp128", fp128());
+
+			auto fCheckMixedPower = []<typename tf_CNaN, typename tf_COther>(NMib::NStr::CStr const &_Desc, tf_CNaN const &_NaNType, tf_COther const &_OtherType)
+				{
+					DMibTestPath("Power " + _Desc);
+					using CResult = decltype(tf_CNaN().f_Pow(tf_COther()));
+
+					// Native pow can choose the NaN sign and payload. Check the type as well as mc_bIsBuiltIn because
+					// emulated arithmetic can use native storage.
+					auto fIsNaN = []<typename tf_CFloat, typename tf_CInteger>(tf_CFloat const &_Result, tf_CInteger const &_Expected) -> bool
+						{
+							if constexpr (tf_CFloat::mc_bIsBuiltIn && (cIsSame<tf_CFloat, fp32> || cIsSame<tf_CFloat, fp64> || cIsSame<tf_CFloat, fp80>))
+								return _Result.f_IsQNan();
+							else
+								return _Result.f_GetAsInteger() == _Expected;
+						}
+					;
+
+					tf_COther const Zero = tf_COther::fs_Zero();
+					tf_COther const One = tf_COther::fs_One();
+
+					for (auto &[pName, Bits] : gc_PayloadNaNs)
+					{
+						DMibTestPath(pName);
+						tf_CNaN const NaN = fg_FromFloat32Bits<tf_CNaN>(Bits);
+						auto const Quiet = fg_FromFloat32Bits<CResult>(Bits | 0x400000).f_GetAsInteger();
+						auto const Identity = NaN.f_IsSNan() ? Quiet : CResult::fs_One().f_GetAsInteger();
+
+						DMibExpectTrue(NaN.f_Pow(Zero).f_GetAsInteger() == Identity);
+						DMibExpectTrue(NaN.f_Pow(-Zero).f_GetAsInteger() == Identity);
+						DMibExpectTrue(One.f_Pow(NaN).f_GetAsInteger() == Identity);
+						DMibExpectTrue(Zero.f_Exp(NaN).f_GetAsInteger() == Identity);
+						DMibExpectTrue((-Zero).f_Exp(NaN).f_GetAsInteger() == Identity);
+						DMibExpectTrue(NaN.f_Exp(One).f_GetAsInteger() == Identity);
+						DMibExpectTrue(fIsNaN(NaN.f_Pow(One), Quiet));
+
+						// Emulated powers propagate the exponent's NaN when both operands are NaNs.
+						tf_COther const SignalingNaN = fg_FromFloat32Bits<tf_COther>(0xffa00012);
+						auto const OtherQuiet = fg_FromFloat32Bits<CResult>(0xffe00012).f_GetAsInteger();
+
+						DMibExpectTrue(fIsNaN(NaN.f_Pow(SignalingNaN), OtherQuiet));
+						DMibExpectTrue(fIsNaN(SignalingNaN.f_Pow(NaN), Quiet));
+						DMibExpectTrue(fIsNaN(NaN.f_Exp(SignalingNaN), Quiet));
+					}
+				}
+			;
+
+			fCheckMixedPower("fp32Emu and fp64Emu", CIEEEFloat32Emu(), CIEEEFloat64Emu());
+			fCheckMixedPower("fp64Emu and fp32Emu", CIEEEFloat64Emu(), CIEEEFloat32Emu());
+			fCheckMixedPower("fp32Emu and fp128", CIEEEFloat32Emu(), fp128());
+			fCheckMixedPower("fp32 and fp64", fp32(), fp64());
+			fCheckMixedPower("fp64 and fp32", fp64(), fp32());
+			fCheckMixedPower("fp32Emu and fp64", CIEEEFloat32Emu(), fp64());
+			fCheckMixedPower("fp32 and fp32Emu", fp32(), CIEEEFloat32Emu());
+			fCheckMixedPower("fp32Emu and fp32", CIEEEFloat32Emu(), fp32());
+			fCheckMixedPower("fp32 and fp80", fp32(), fp80());
+			fCheckMixedPower("fp80 and fp32", fp80(), fp32());
+
+			auto fCheckRoundedIdentity = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat const &_Type)
+				{
+					DMibTestPath("Rounded Identity " + _Desc);
+					NMib::NNumeric::TCFloat<1, 10, 21, 0> const RoundsToZero(fp64(0x1p-200));
+					NMib::NNumeric::TCFloat<1, 5, 26, 0> const RoundsToOne(fp64(0x1.0000004p0));
+
+					DMibExpect(tf_CFloat(RoundsToZero).f_GetAsInteger(), ==, 0u);
+					DMibExpect(tf_CFloat(RoundsToOne).f_GetAsInteger(), ==, tf_CFloat::fs_One().f_GetAsInteger());
+					DMibExpectFalse(RoundsToZero.f_GetAsInteger() == 0);
+					DMibExpectFalse(RoundsToOne.f_GetAsInteger() == decltype(RoundsToOne)::fs_One().f_GetAsInteger());
+
+					for (auto &[pName, Bits] : gc_PayloadNaNs)
+					{
+						DMibTestPath(pName);
+						tf_CFloat const NaN = fg_FromFloat32Bits<tf_CFloat>(Bits);
+						uint32 const Identity = NaN.f_IsSNan() ? Bits | 0x400000 : tf_CFloat::fs_One().f_GetAsInteger();
+
+						DMibExpect(NaN.f_Pow(RoundsToZero).f_GetAsInteger(), ==, Identity);
+						DMibExpect(NaN.f_Exp(RoundsToOne).f_GetAsInteger(), ==, Identity);
+					}
+				}
+			;
+
+			fCheckRoundedIdentity("fp32", fp32());
+			fCheckRoundedIdentity("fp32Emu", CIEEEFloat32Emu());
+
+			// For equal storage sizes the left operand determines the result format, including the available payload bits.
+			auto fCheckSameSizePower = []<typename tf_CNaN, typename tf_COther>(NMib::NStr::CStr const &_Desc, tf_CNaN const &_NaNType, tf_COther const &_OtherType)
+				{
+					DMibTestPath("Same Size " + _Desc);
+					static_assert(sizeof(tf_CNaN) == sizeof(tf_COther));
+					using CInteger = typename tf_CNaN::CInteger;
+					using COtherInteger = typename tf_COther::CInteger;
+
+					tf_COther const Zero = tf_COther::fs_Zero();
+					tf_COther const One = tf_COther::fs_One();
+					CInteger const Exponent = (CInteger(1) << aint(tf_CNaN::mc_ExponentBits)) - CInteger(1);
+					CInteger const QuietBit = CInteger(1) << aint(tf_CNaN::mc_MantissaBits - 1);
+
+					for (aint iSign = 0; iSign <= tf_CNaN::mc_SignBits; ++iSign)
+					{
+						DMibTestPath(iSign ? "Negative" : "Positive");
+						tf_CNaN NaN;
+						NaN.f_SetAllBits(CInteger(iSign), Exponent, CInteger(1));
+						tf_CNaN Quiet;
+						Quiet.f_SetAllBits(CInteger(iSign), Exponent, QuietBit | CInteger(1));
+						tf_COther OtherQuiet(NaN);
+						OtherQuiet.f_SetMantissaBits(OtherQuiet.f_GetMantissaBits() | (COtherInteger(1) << aint(tf_COther::mc_MantissaBits - 1)));
+
+						DMibExpect(NaN.f_Pow(Zero).f_GetAsInteger(), ==, Quiet.f_GetAsInteger());
+						DMibExpect(NaN.f_Exp(One).f_GetAsInteger(), ==, Quiet.f_GetAsInteger());
+						DMibExpect(NaN.f_Exp(tf_COther::fs_SNan()).f_GetAsInteger(), ==, Quiet.f_GetAsInteger());
+						DMibExpect(One.f_Pow(NaN).f_GetAsInteger(), ==, OtherQuiet.f_GetAsInteger());
+						DMibExpect(Zero.f_Exp(NaN).f_GetAsInteger(), ==, OtherQuiet.f_GetAsInteger());
+					}
+				}
+			;
+
+			using CFloatLargeMantissa = NMib::NNumeric::TCFloat<1, 5, 26, 0>;
+			using CFloatSignless = NMib::NNumeric::TCFloat<0, 9, 23, 0>;
+			using CFloatSmallMantissa = NMib::NNumeric::TCFloat<1, 6, 9, 0>;
+			using CFloat16 = NMib::NNumeric::TCFloat<1, 5, 10, 0>;
+
+			fCheckSameSizePower("26 mantissa bits and fp32Emu", CFloatLargeMantissa(), CIEEEFloat32Emu());
+			fCheckSameSizePower("fp32Emu and 26 mantissa bits", CIEEEFloat32Emu(), CFloatLargeMantissa());
+			fCheckSameSizePower("fp32Emu and signless", CIEEEFloat32Emu(), CFloatSignless());
+			fCheckSameSizePower("Signless and fp32Emu", CFloatSignless(), CIEEEFloat32Emu());
+			fCheckSameSizePower("10 and 9 mantissa bits", CFloat16(), CFloatSmallMantissa());
+			fCheckSameSizePower("9 and 10 mantissa bits", CFloatSmallMantissa(), CFloat16());
+
+			for (auto &[pName, Bits] : gc_PayloadNaNs)
+			{
+				DMibTestPath(NMib::NStr::CStr("Same Type ") + pName);
+				fp32 const NaN = fg_FromFloat32Bits<fp32>(Bits);
+				fp32 const Zero = fp32::fs_Zero();
+				fp32 const One = fp32::fs_One();
+
+				DMibExpect(NaN.f_Pow<>(Zero).f_GetAsInteger(), ==, NaN.f_Pow(Zero).f_GetAsInteger());
+				DMibExpect(One.f_Pow<>(NaN).f_GetAsInteger(), ==, One.f_Pow(NaN).f_GetAsInteger());
+				DMibExpect(NaN.f_Exp<>(One).f_GetAsInteger(), ==, NaN.f_Exp(One).f_GetAsInteger());
+				DMibExpect(Zero.f_Exp<>(NaN).f_GetAsInteger(), ==, Zero.f_Exp(NaN).f_GetAsInteger());
 			}
 		};
 		DMibTestSuite("Almost Equal")

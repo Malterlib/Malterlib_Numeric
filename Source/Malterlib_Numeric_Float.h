@@ -515,6 +515,8 @@ namespace NMib::NNumeric
 		static DMibFloatInlineS CSumInteger fsp_ShiftRightSticky(CSumInteger const &_Mantissa, aint _nBits, aint _nZeroBits);
 		DMibFloatConstexpr TCFloat &fp_AddMagnitude(TCFloat const &_Value, bool _bNegative);
 		DMibFloatConstexpr TCFloat fp_GetQuietNaN() const;
+		template <typename tf_CResult, typename tf_CBase, typename tf_CPower>
+		static DMibFloatConstexpr tf_CResult fsp_MixedPow(tf_CBase const &_Base, tf_CPower const &_Power);
 		inline_always void fp_SetIntegerData(CUnsignedInteger _Data);
 		inline_always CUnsignedInteger fp_GetIntegerData() const;
 		inline_always CUnsignedInteger fp_GetMaskedIntegerData() const;
