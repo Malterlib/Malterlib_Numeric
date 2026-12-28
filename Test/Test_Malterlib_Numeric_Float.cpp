@@ -30,6 +30,22 @@ using namespace NMib::NNumeric;
 using namespace NMib::NTraits;
 namespace
 {
+	struct CPayloadNaN
+	{
+		ch8 const *m_pName;
+		uint32 m_Bits;
+	};
+
+	// The fp32 payload 0x42 distinguishes these inputs from a default NaN.
+	constexpr CPayloadNaN gc_PayloadNaNs[] =
+		{
+			{"QuietNaN", 0x7fc00042}
+			, {"NegativeQuietNaN", 0xffc00042}
+			, {"SignalingNaN", 0x7f800042}
+			, {"NegativeSignalingNaN", 0xff800042}
+		}
+	;
+
 	struct CFloat_Tests : public NMib::NTest::CTest
 	{
 		template <typename t_CFloat>
@@ -564,7 +580,37 @@ namespace
 			{
 				DMibTestPath(_Desc);
 				auto Result = fs_ConvertValue(_fFunctor(tf_CFloat(_Value0), tf_CFloat(_Value1)));
-				auto ResultEmu = fs_ConvertValue(_fFunctor(tf_CEmulateFloat(_Value0), tf_CEmulateFloat(_Value1)));
+				auto RawResultEmu = _fFunctor(tf_CEmulateFloat(_Value0), tf_CEmulateFloat(_Value1));
+				auto ResultEmu = fs_ConvertValue(RawResultEmu);
+
+				bool const bIsExp = _Desc.f_Find(".f_Exp(") >= 0;
+				bool const bIsPower = bIsExp || _Desc.f_Find(".f_Pow(") >= 0;
+
+				if constexpr (!cIsSame<decltype(ResultEmu), bool>)
+				{
+					if (bIsPower && (_Value0.f_IsSNan() || _Value1.f_IsSNan()))
+					{
+						tf_CFloat const Base = bIsExp ? _Value1 : _Value0;
+						tf_CFloat const Power = bIsExp ? _Value0 : _Value1;
+
+						tf_CEmulateFloat Expected(Power.f_IsNan() ? Power : Base);
+						Expected.f_SetMantissaBits(Expected.f_GetMantissaBits() | (typename tf_CEmulateFloat::CInteger(1) << (tf_CEmulateFloat::mc_MantissaBits - 1)));
+
+						DMibExpect(RawResultEmu.f_GetAsInteger(), ==, Expected.f_GetAsInteger());
+
+						// Some C libraries return 1 for these identities even with a signaling NaN.
+						if (Power == tf_CFloat(0.0l) || Base == tf_CFloat(1.0l))
+							DMibExpectTrue(fs_IsNan(Result) || Result == tf_CFloat(1.0l));
+						else
+							DMibExpectTrue(fs_IsNan(Result));
+
+						return;
+					}
+				}
+
+				if (bIsPower)
+					DMibExpect(fs_IsNan(ResultEmu), ==, fs_IsNan(Result));
+
 				bool bCheckName = true;
 
 				if (cIsSame<tf_CFloat, fp80>)
@@ -1308,6 +1354,504 @@ namespace
 			DMibExpectTrue(fp80(0x1p95L).f_ToUnsignedIntRound() == UnsignedOne << 95);
 			DMibExpectTrue(fp80(0x1p96L - 0x1p32L).f_ToUnsignedInt() == ((UnsignedOne << 64) - UnsignedOne) << 32);
 #endif
+		};
+		DMibTestSuite("Exponent Range")
+		{
+			auto fCheck = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Tiny, aint _nTruncatedBits)
+				{
+					DMibTestPath(_Desc);
+					using CInteger = typename tf_CFloat::CInteger;
+					using CUnsignedInteger = typename tf_CFloat::CUnsignedInteger;
+
+					// The exponent gap from 1 is 2^_nTruncatedBits, which becomes zero if narrowed to that width.
+					_Tiny.f_SetAllBits(0, tf_CFloat::fs_GetExponentBits(-(CInteger(1) << _nTruncatedBits)), CInteger(0));
+
+					tf_CFloat Smallest;
+					Smallest.f_SetAllBits(0, CInteger(1), CInteger(0));
+
+					tf_CFloat SmallestDenormal;
+					SmallestDenormal.f_SetAllBits(0, CInteger(0), CInteger(1));
+
+					tf_CFloat Largest;
+					Largest.f_SetAllBits(0, (CInteger(1) << tf_CFloat::mc_ExponentBits) - CInteger(2), (CInteger(1) << tf_CFloat::mc_MantissaBits) - CInteger(1));
+
+					tf_CFloat const Zero = tf_CFloat::fs_Zero();
+					tf_CFloat const One = tf_CFloat::fs_One();
+					tf_CFloat const Two = tf_CFloat::fs_Two();
+
+					auto fCheckValue = [&](NMib::NStr::CStr const &_Desc, tf_CFloat const &_Value)
+						{
+							DMibTestPath(_Desc);
+							DMibExpectTrue(One + _Value == One);
+							DMibExpectTrue(_Value + One == One);
+							DMibExpectTrue(One - _Value == One);
+							DMibExpectTrue(_Value - One == -One);
+							DMibExpectTrue(Largest + _Value == Largest);
+							DMibExpectTrue(Smallest * _Value == Zero);
+							DMibExpectTrue(_Value.f_ToIntRound() == CInteger(0));
+							DMibExpectTrue((-_Value).f_ToIntRound() == CInteger(0));
+							DMibExpectTrue(_Value.f_ToUnsignedIntRound() == CUnsignedInteger(0));
+							DMibExpectTrue(Two.f_Pow(_Value) == One);
+						}
+					;
+
+					fCheckValue("Tiny", _Tiny);
+					fCheckValue("Smallest", Smallest);
+					fCheckValue("SmallestDenormal", SmallestDenormal);
+
+					DMibExpectTrue(SmallestDenormal + Largest == Largest);
+					DMibExpectTrue(Largest - SmallestDenormal == Largest);
+					DMibExpectTrue(SmallestDenormal - Largest == -Largest);
+					DMibExpectTrue(Largest + Zero == Largest);
+					DMibExpectTrue(Zero - Largest == -Largest);
+					DMibExpectTrue(Smallest / Largest == Zero);
+				}
+			;
+
+			fCheck("fp512", fp512(), 32);
+			fCheck("64 exponent bits", NMib::NNumeric::TCFloat<1, 64, 63, 0>(), 32);
+			fCheck("96 exponent bits", NMib::NNumeric::TCFloat<1, 96, 31, 0>(), 64);
+
+			{
+				DMibTestPath("Conversion");
+				using CFrom = NMib::NNumeric::TCFloat<1, 96, 31, 0>;
+				using CTo = NMib::NNumeric::TCFloat<1, 64, 63, 0>;
+
+				CFrom::CInteger const One(1);
+
+				// The gap to the smallest normal exponent is 2^64 + 1, which narrows to 1 in both 32 and 64 bits.
+				CFrom TooSmall;
+				TooSmall.f_SetAllBits(0, CFrom::fs_GetExponentBits(CFrom::CInteger(1) - (One << 63) - (One << 64)), CFrom::CInteger(0));
+
+				DMibExpectTrue(CTo(TooSmall) == CTo::fs_Zero());
+
+				CFrom Tiny;
+				Tiny.f_SetAllBits(0, CFrom::fs_GetExponentBits(-(One << 62)), CFrom::CInteger(1));
+
+				CTo Expected;
+				Expected.f_SetAllBits(0, CTo::fs_GetExponentBits(-(CTo::CInteger(1) << 62)), CTo::CInteger(1) << 32);
+
+				DMibExpectTrue(CTo(Tiny) == Expected);
+			}
+
+			// Near the smallest subnormal, narrowing from fp128 or fp256 can shift out the entire intermediate mantissa.
+			auto fCheckDenormal = []<typename tf_CFrom, typename tf_CTo>(NMib::NStr::CStr const &_Desc, tf_CFrom _From, tf_CTo _To)
+				{
+					DMibTestPath("Denormal " + _Desc);
+					using CFromInteger = typename tf_CFrom::CInteger;
+					using CToUnsigned = typename tf_CTo::CUnsignedInteger;
+
+					constexpr aint c_HalfExponent = 1 - (aint(1) << (tf_CTo::mc_ExponentBits - 1)) - tf_CTo::mc_MantissaBits;
+					CFromInteger const OneAndHalf = CFromInteger(1) << (tf_CFrom::mc_MantissaBits - 1);
+
+					auto fConvert = [&](aint _Exponent, CFromInteger const &_Mantissa)
+						{
+							_From.f_SetAllBits(0, tf_CFrom::fs_GetExponentBits(CFromInteger(_Exponent)), _Mantissa);
+
+							return tf_CTo(_From).f_GetAsInteger();
+						}
+					;
+
+					DMibExpectTrue(fConvert(c_HalfExponent - 1, OneAndHalf) == CToUnsigned(0));
+					DMibExpectTrue(fConvert(c_HalfExponent, CFromInteger(0)) == CToUnsigned(0));
+					DMibExpectTrue(fConvert(c_HalfExponent, CFromInteger(1)) == CToUnsigned(1));
+					DMibExpectTrue(fConvert(c_HalfExponent, OneAndHalf) == CToUnsigned(1));
+					DMibExpectTrue(fConvert(c_HalfExponent + 1, OneAndHalf) == CToUnsigned(2));
+					DMibExpectTrue(fConvert(c_HalfExponent + 2, OneAndHalf >> 1) == CToUnsigned(2));
+				}
+			;
+
+			fCheckDenormal("fp64 to fp32", fp64(), fp32());
+			fCheckDenormal("fp64 to fp32Emu", fp64(), CIEEEFloat32Emu());
+			fCheckDenormal("fp128 to fp32", fp128(), fp32());
+			fCheckDenormal("fp128 to fp32Emu", fp128(), CIEEEFloat32Emu());
+			fCheckDenormal("fp256 to fp32", fp256(), fp32());
+			fCheckDenormal("fp256 to fp64", fp256(), fp64());
+
+			// With only one mantissa bit, half the smallest subnormal lies exactly at the exponent cutoff.
+			using CSmall = NMib::NNumeric::TCFloat<0, 7, 1, 0>;
+
+			DMibExpect(CSmall(fp64(0x1.8p-64)).f_GetAsInteger(), ==, CSmall::CUnsignedInteger(1));
+			DMibExpect(CSmall(fp64(0x1p-64)).f_GetAsInteger(), ==, CSmall::CUnsignedInteger(0));
+			DMibExpect(CSmall(fp64(0x1.8p-65)).f_GetAsInteger(), ==, CSmall::CUnsignedInteger(0));
+
+			using CMedium = NMib::NNumeric::TCFloat<0, 15, 1, 0>;
+			fp256 BelowSmallest;
+			BelowSmallest.f_SetAllBits(0, fp256::fs_GetExponentBits(fp256::CInteger(-16384)), fp256::CInteger(1) << (fp256::mc_MantissaBits - 1));
+
+			DMibExpect(CMedium(BelowSmallest).f_GetAsInteger(), ==, CMedium::CUnsignedInteger(1));
+
+			using CLarge = NMib::NNumeric::TCFloat<0, 63, 1, 0>;
+
+			DMibExpect(CLarge(fp64(1.0)).f_GetAsInteger(), ==, CLarge::fs_One().f_GetAsInteger());
+			DMibExpect(CLarge(fp64(1.5)).f_GetAsInteger(), ==, CLarge::fs_One().f_GetAsInteger() + 1);
+			DMibExpect(CLarge(fp64(1.0)).f_Exp2().f_GetAsInteger(), ==, CLarge(fp64(2.0)).f_GetAsInteger());
+			DMibExpect(CLarge::fs_Inf().f_Exp2().f_GetAsInteger(), ==, CLarge::fs_Inf().f_GetAsInteger());
+			DMibExpect(CLarge::fs_Inf().f_ExpN().f_GetAsInteger(), ==, CLarge::fs_Inf().f_GetAsInteger());
+			DMibExpect(CLarge::fs_Inf().f_Exp10().f_GetAsInteger(), ==, CLarge::fs_Inf().f_GetAsInteger());
+
+			for (pfp64 Value : {-0x1p-40, -0x1p-64, -0x1p-65, -0x1p-100})
+			{
+				DMibTestPath("Negative zero " + NMib::NStr::CStr::fs_ToStr(fp64(Value)));
+				DMibExpect(fp8(fp64(Value)).f_GetAsInteger(), ==, (-fp8::fs_Zero()).f_GetAsInteger());
+			}
+
+			auto fCheckNan = []<typename tf_CFrom, typename tf_CTo>(NMib::NStr::CStr const &_Desc, tf_CFrom _From, tf_CTo _To)
+				{
+					DMibTestPath("NaN " + _Desc);
+					using CToInteger = typename tf_CTo::CInteger;
+
+					using CFromInteger = typename tf_CFrom::CInteger;
+
+					tf_CTo const Quiet = tf_CFrom::fs_QNan();
+					tf_CTo const NegativeQuiet = tf_CFrom::fs_NegQNan();
+					tf_CTo const Signaling = tf_CFrom::fs_SNan();
+
+					DMibExpectTrue(Quiet.f_IsQNan());
+					DMibExpectTrue(Quiet.f_GetSignBits() == CToInteger(0));
+					DMibExpectTrue(NegativeQuiet.f_IsQNan());
+					DMibExpectTrue(NegativeQuiet.f_GetSignBits() == CToInteger(1));
+					DMibExpectTrue(Signaling.f_IsSNan());
+
+					if constexpr (tf_CTo::mc_MantissaBits >= tf_CFrom::mc_MantissaBits)
+					{
+						CFromInteger const QuietBit = CFromInteger(1) << (tf_CFrom::mc_MantissaBits - 1);
+						auto fConvert = [&](CFromInteger const &_Payload)
+							{
+								_From = tf_CFrom::fs_QNan();
+								_From.f_SetMantissaBits(typename tf_CFrom::CUnsignedInteger(_Payload));
+								_To = _From;
+
+								return CToInteger(_To.f_GetMantissaBits());
+							}
+						;
+						auto fExpected = [&](CFromInteger const &_Payload)
+							{
+								return CToInteger(CToInteger(_Payload) << (tf_CTo::mc_MantissaBits - tf_CFrom::mc_MantissaBits));
+							}
+						;
+
+						DMibExpectTrue(fConvert(QuietBit) == fExpected(QuietBit));
+						DMibExpectTrue(fConvert(QuietBit | CFromInteger(1)) == fExpected(QuietBit | CFromInteger(1)));
+						DMibExpectTrue(fConvert(CFromInteger(1)) == fExpected(CFromInteger(1)));
+					}
+				}
+			;
+
+			fCheckNan("fp32Emu to fp64Emu", CIEEEFloat32Emu(), CIEEEFloat64Emu());
+			fCheckNan("fp32Emu to fp128", CIEEEFloat32Emu(), fp128());
+			fCheckNan("fp64Emu to fp256", CIEEEFloat64Emu(), fp256());
+			fCheckNan("fp64Emu to fp32Emu", CIEEEFloat64Emu(), CIEEEFloat32Emu());
+			fCheckNan("fp32 to fp32Emu", fp32(), CIEEEFloat32Emu());
+
+			CIEEEFloat64Emu QuietNan;
+			QuietNan.f_SetAsInteger(0x7ff8000000000000);
+
+			DMibExpect(CIEEEFloat32Emu(QuietNan).f_GetAsInteger(), ==, CIEEEFloat32Emu::CUnsignedInteger(0x7fc00000));
+
+			DMibExpectTrue(CIEEEFloat32Emu(CSmall::fs_QNan()).f_IsQNan());
+
+			// Narrowing discards the only set payload bit. The result must still be a NaN.
+			CIEEEFloat32Emu LowNaN;
+			LowNaN.f_SetAsInteger(0x7f800001);
+
+			DMibExpectTrue(CSmall(LowNaN).f_IsNan());
+
+			// With few exponent bits, interpreting infinity as a finite exponent can produce a finite power.
+			auto fCheckInfinite = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat _Float)
+				{
+					DMibTestPath("Infinite " + _Desc);
+
+					auto fCheckResult = [](NMib::NStr::CStr const &_Desc, tf_CFloat const &_Result, fp32 const &_Expected)
+						{
+							DMibTestPath(_Desc);
+							DMibExpect(_Result.f_IsNan(), ==, _Expected.f_IsNan());
+
+							if (!_Expected.f_IsNan())
+								DMibExpect(fp32(_Result).f_GetAsInteger(), ==, _Expected.f_GetAsInteger());
+						}
+					;
+
+					pfp32 const Infinity = std::numeric_limits<pfp32>::infinity();
+
+					for (pfp32 Exponent : {Infinity, -Infinity, std::numeric_limits<pfp32>::quiet_NaN()})
+					{
+						DMibTestPath(NMib::NStr::CStr::fs_ToStr(fp32(Exponent)));
+						tf_CFloat const Value{fp32(Exponent)};
+
+						fCheckResult("Exp2", Value.f_Exp2(), fp32(Exponent).f_Exp2());
+						fCheckResult("ExpN", Value.f_ExpN(), fp32(Exponent).f_ExpN());
+						fCheckResult("Exp10", Value.f_Exp10(), fp32(Exponent).f_Exp10());
+
+						for (pfp32 Base : {0.0f, -0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.25f, -1.25f, 2.0f, Infinity, -Infinity})
+							fCheckResult("Pow " + NMib::NStr::CStr::fs_ToStr(fp32(Base)), tf_CFloat(fp32(Base)).f_Pow(Value), fp32(Base).f_Pow(fp32(Exponent)));
+					}
+				}
+			;
+
+			fCheckInfinite("fp8", fp8());
+			fCheckInfinite("fp8Emu", CIEEEFloat8Emu());
+			fCheckInfinite("2 exponent bits", NMib::NNumeric::TCFloat<1, 2, 13, 0>());
+			fCheckInfinite("2 mantissa bits", NMib::NNumeric::TCFloat<1, 5, 2, 0>());
+			fCheckInfinite("fp32Emu", CIEEEFloat32Emu());
+
+			auto fCheckExpNaN = []<typename tf_CFloat>(NMib::NStr::CStr const &_Desc, tf_CFloat const &_NaN)
+				{
+					DMibTestPath(_Desc);
+					using CInteger = typename tf_CFloat::CInteger;
+
+					tf_CFloat Expected = _NaN;
+					Expected.f_SetMantissaBits(Expected.f_GetMantissaBits() | (CInteger(1) << aint(tf_CFloat::mc_MantissaBits - 1)));
+
+					DMibExpectTrue(_NaN.f_Exp2().f_GetAsInteger() == Expected.f_GetAsInteger());
+					DMibExpectTrue(_NaN.f_ExpN().f_GetAsInteger() == Expected.f_GetAsInteger());
+					DMibExpectTrue(_NaN.f_Exp10().f_GetAsInteger() == Expected.f_GetAsInteger());
+				}
+			;
+
+			for (auto &[pName, Bits] : gc_PayloadNaNs)
+			{
+				DMibTestPath(NMib::NStr::CStr("Exp ") + pName);
+
+				fp32 NaN;
+				NaN.f_SetAsInteger(Bits);
+				CIEEEFloat32Emu EmulatedNaN;
+				EmulatedNaN.f_SetAsInteger(Bits);
+
+				fCheckExpNaN("fp32", NaN);
+				fCheckExpNaN("fp32Emu", EmulatedNaN);
+				fCheckExpNaN("fp64Emu", CIEEEFloat64Emu(EmulatedNaN));
+				fCheckExpNaN("fp128", fp128(EmulatedNaN));
+			}
+
+			for (auto &[pName, Bits] : gc_PayloadNaNs)
+			{
+				DMibTestPath(NMib::NStr::CStr("Pow ") + pName);
+
+				fp32 NaN;
+				NaN.f_SetAsInteger(Bits);
+				CIEEEFloat32Emu EmulatedNaN;
+				EmulatedNaN.f_SetAsInteger(Bits);
+
+				for (pfp32 Other : {std::numeric_limits<pfp32>::infinity(), -std::numeric_limits<pfp32>::infinity(), 2.0f})
+				{
+					DMibTestPath(NMib::NStr::CStr::fs_ToStr(fp32(Other)));
+					CIEEEFloat32Emu const EmulatedOther{fp32(Other)};
+
+					DMibExpect(EmulatedNaN.f_Pow(EmulatedOther).f_GetAsInteger(), ==, Bits | 0x400000);
+					DMibExpect(EmulatedOther.f_Pow(EmulatedNaN).f_GetAsInteger(), ==, Bits | 0x400000);
+					DMibExpect(NaN.f_Pow(fp32(Other)).f_GetAsInteger(), ==, Bits | 0x400000);
+					DMibExpect(fp32(Other).f_Pow(NaN).f_GetAsInteger(), ==, Bits | 0x400000);
+				}
+
+				// Native pow implementations differ on signaling NaNs in these cases.
+				CIEEEFloat32Emu const EmulatedOne = CIEEEFloat32Emu::fs_One();
+
+				DMibExpect(EmulatedNaN.f_Pow(EmulatedOne).f_GetAsInteger(), ==, Bits | 0x400000);
+
+				uint32 const Identity = EmulatedNaN.f_IsQNan() ? EmulatedOne.f_GetAsInteger() : Bits | 0x400000;
+
+				DMibExpect(EmulatedNaN.f_Pow(CIEEEFloat32Emu::fs_Zero()).f_GetAsInteger(), ==, Identity);
+				DMibExpect(EmulatedNaN.f_Pow(-CIEEEFloat32Emu::fs_Zero()).f_GetAsInteger(), ==, Identity);
+				DMibExpect(EmulatedOne.f_Pow(EmulatedNaN).f_GetAsInteger(), ==, Identity);
+
+				// When both operands are NaNs, the exponent supplies the result.
+				CIEEEFloat32Emu PowerNaN;
+				PowerNaN.f_SetAsInteger(0xffc00012);
+
+				DMibExpect(EmulatedNaN.f_Pow(PowerNaN).f_GetAsInteger(), ==, 0xffc00012);
+				DMibExpect(PowerNaN.f_Pow(EmulatedNaN).f_GetAsInteger(), ==, Bits | 0x400000);
+			}
+
+			auto fCheckNative = [](NMib::NStr::CStr const &_Desc, pfp64 _Value)
+				{
+					DMibTestPath("Native " + _Desc);
+					pfp64 volatile Value = _Value;
+					pfp32 const Expected = pfp32(Value);
+
+					DMibExpect(fp32(fp64(_Value)), ==, fp32(Expected));
+					DMibExpect(fp32(fp128(fp64(_Value))), ==, fp32(Expected));
+				}
+			;
+
+			fCheckNative("1.5 * 2^-151", 0x1.8p-151);
+			fCheckNative("2^-150", 0x1p-150);
+			fCheckNative("Above 2^-150", 0x1.0000000000001p-150);
+			fCheckNative("1.5 * 2^-150", 0x1.8p-150);
+			fCheckNative("1.5 * 2^-149", 0x1.8p-149);
+			fCheckNative("1.25 * 2^-148", 0x1.4p-148);
+			fCheckNative("Above a tie", 0x1.0000010000001p0);
+
+			DMibExpectTrue(fp32(fp128(fp64(1.0)) + fp128(fp64(0x1p-24)) + fp128(fp64(0x1p-112))) == fp32(0x1.000002p0f));
+
+			{
+				DMibTestPath("Internal integer");
+				using CInternal = CIEEEFloat32Emu::CInternalFloat;
+				using CInternalInteger = CInternal::CSignedMantissa;
+
+				auto fCheckInteger = [](NMib::NStr::CStr const &_Desc, fp64 _Value, CInternalInteger _Expected, bool _bExpectedOverflow)
+					{
+						DMibTestPath(_Desc);
+						bool bOverflow = false;
+						CInternalInteger const Result = CInternal(CIEEEFloat32Emu(_Value)).f_ToInt(bOverflow);
+
+						DMibExpect(Result, ==, _Expected);
+						DMibExpect(bOverflow, ==, _bExpectedOverflow);
+					}
+				;
+
+				using CLimits = NMib::TCLimitsInt<CInternalInteger>;
+
+				fCheckInteger("-2^63", fp64(-0x1p63), CLimits::mc_Min, false);
+				fCheckInteger("Below -2^63", fp64(-0x1.000002p63), CLimits::mc_Max, true);
+				fCheckInteger("2^63", fp64(0x1p63), CLimits::mc_Max, true);
+				fCheckInteger("Above -2^63", fp64(-0x1.fffffep62), CInternalInteger(-0x1.fffffep62), false);
+
+				bool bReused = false;
+
+				CInternal(CIEEEFloat32Emu(fp64(0x1p63))).f_ToInt(bReused);
+
+				DMibExpectTrue(bReused);
+
+				CInternal(CIEEEFloat32Emu(fp64(1.0))).f_ToInt(bReused);
+
+				DMibExpectFalse(bReused);
+
+				CInternal Lowest = CInternal::fs_FromInt(CLimits::mc_Min);
+
+				DMibExpect(fp64(Lowest.f_GetFloat()), ==, fp64(-0x1p63));
+				DMibExpect(Lowest.f_ToInt(bReused), ==, CLimits::mc_Min);
+
+				CInternal const Largest = CInternal::fs_FromInt(CLimits::mc_Max);
+				CInternal Sum = Largest;
+				Sum.f_Add(Largest);
+				CInternal NegativeSum = Lowest;
+				NegativeSum.f_Add(Lowest);
+				CInternal Difference = Largest;
+				Difference.f_Sub(Largest);
+
+				DMibExpect(fp64(Sum.f_GetFloat()), ==, fp64(0x1p64));
+				DMibExpect(fp64(NegativeSum.f_GetFloat()), ==, fp64(-0x1p64));
+				DMibExpect(fp64(Difference.f_GetFloat()), ==, fp64(0.0));
+
+				CInternal SumRemainder = Sum;
+				SumRemainder.f_Remainder();
+
+				DMibExpect(fp64(SumRemainder.f_GetFloat()), ==, fp64(0.0));
+
+				// The exact sum is odd and needs one more bit than the internal precision allows.
+				CInternal OddSum = Largest;
+				OddSum.f_Add(CInternal::fs_FromInt(CLimits::mc_Max - 3));
+				CInternal TwiceOddSum = OddSum;
+				TwiceOddSum.f_Add(OddSum);
+				CInternal OddSumRemainder = OddSum;
+				OddSumRemainder.f_Remainder();
+
+				// Subtract 2^63 to expose the discarded bit. Rounding to nearest even would give mc_Max - 3.
+				CInternal OddSumLess = OddSum;
+				OddSumLess.f_Add(Lowest);
+
+				bool bOddSumOverflow = false;
+
+				DMibExpect(OddSumLess.f_ToInt(bOddSumOverflow), ==, CLimits::mc_Max - 5);
+				DMibExpectFalse(bOddSumOverflow);
+				DMibExpect(fp64(OddSum.f_GetFloat()), ==, fp64(0x1p64));
+				DMibExpect(fp64(TwiceOddSum.f_GetFloat()), ==, fp64(0x1p65));
+				DMibExpect(fp64(OddSumRemainder.f_GetFloat()), ==, fp64(0.0));
+
+				CInternal Remainder = CInternal(CIEEEFloat32Emu(fp64(5.75)));
+				Remainder.f_Remainder();
+
+				DMibExpect(fp64(Remainder.f_GetFloat()), ==, fp64(0.75));
+
+				CInternal const Tiny = CIEEEFloat32Emu(fp64(0x1p-100));
+				CInternal ZeroPlusTiny = Difference;
+				ZeroPlusTiny.f_Add(Tiny);
+				CInternal TinyPlusZero = Tiny;
+				TinyPlusZero.f_Add(Difference);
+
+				DMibExpect(fp64(ZeroPlusTiny.f_GetFloat()), ==, fp64(0x1p-100));
+				DMibExpect(fp64(TinyPlusZero.f_GetFloat()), ==, fp64(0x1p-100));
+
+				CInternal const Zero = CIEEEFloat32Emu::fs_Zero();
+				CInternal const One = CIEEEFloat32Emu::fs_One();
+				CInternal const Large = CIEEEFloat32Emu(fp64(0x1p100));
+
+				CInternal ZeroProduct = Zero;
+				ZeroProduct.f_Mul(Large);
+				ZeroProduct.f_Mul(Large);
+
+				bool bZeroOverflow = false;
+
+				DMibExpect(ZeroProduct.f_ToInt(bZeroOverflow), ==, CInternalInteger(0));
+				DMibExpectFalse(bZeroOverflow);
+
+				CInternal::CExponent const LowestExponent = CInternal::CExponent(1) - (CInternal::CExponent(1) << (CInternal::mc_InternalExponentBits - 1));
+
+				DMibExpect(Zero.m_Exponent, ==, LowestExponent);
+				DMibExpect(ZeroProduct.m_Exponent, ==, LowestExponent);
+
+				CInternal OneRemainder = One;
+				OneRemainder.f_Remainder();
+
+				CInternal NegativeRemainder = CIEEEFloat32Emu(fp64(-1.0));
+				NegativeRemainder.f_Remainder();
+
+				CInternal const NegativeZero = -CIEEEFloat32Emu::fs_Zero();
+				CInternal ZeroSum = NegativeZero;
+				ZeroSum.f_Add(Zero);
+
+				CInternal NegativeZeroSum = NegativeZero;
+				NegativeZeroSum.f_Add(NegativeZero);
+
+				CInternal NegativeZeroDifference = NegativeZero;
+				NegativeZeroDifference.f_Sub(Zero);
+
+				DMibExpectTrue(OneRemainder.f_AlmostEqual(Zero, 0));
+				DMibExpectTrue(ZeroProduct.f_AlmostEqual(Zero, 0));
+				DMibExpectTrue(NegativeRemainder.f_AlmostEqual(Zero, 0));
+				DMibExpect(NegativeRemainder.f_GetFloat().f_GetAsInteger(), ==, (-CIEEEFloat32Emu::fs_Zero()).f_GetAsInteger());
+				DMibExpectTrue(ZeroSum.f_AlmostEqual(NegativeZero, 0));
+				DMibExpect(ZeroSum.f_GetFloat().f_GetAsInteger(), ==, CIEEEFloat32Emu::fs_Zero().f_GetAsInteger());
+				DMibExpect(NegativeZeroSum.f_GetFloat().f_GetAsInteger(), ==, (-CIEEEFloat32Emu::fs_Zero()).f_GetAsInteger());
+				DMibExpect(NegativeZeroDifference.f_GetFloat().f_GetAsInteger(), ==, (-CIEEEFloat32Emu::fs_Zero()).f_GetAsInteger());
+				DMibExpectTrue(Difference.f_AlmostEqual(Zero, 0));
+				DMibExpectTrue(CInternal::fs_FromInt(0).f_AlmostEqual(Zero, 0));
+
+				CInternal Two = CInternal::fs_FromInt(2);
+				CInternal const Three = CInternal::fs_FromInt(3);
+				int volatile AllBits = sizeof(CInternalInteger) * 8; // Exercise the full-width shift boundary at runtime
+
+				DMibExpectFalse(Two.f_AlmostEqual(Three, -1));
+				DMibExpectFalse(Two.f_AlmostEqual(Three, 0));
+				DMibExpectTrue(Two.f_AlmostEqual(Three, 1));
+				DMibExpectTrue(Two.f_AlmostEqual(Three, AllBits - 1));
+				DMibExpectTrue(Two.f_AlmostEqual(Three, AllBits));
+				DMibExpectTrue(Two.f_AlmostEqual(Three, AllBits + 1));
+
+				CInternal Infinite = Largest;
+				Infinite.f_Exp2();
+
+				CInternal InfiniteSum = Infinite;
+				InfiniteSum.f_Add(CIEEEFloat32Emu::fs_Half());
+
+				CInternal InfiniteProduct = InfiniteSum;
+				InfiniteProduct.f_Mul(InfiniteSum);
+
+				DMibExpectTrue(Infinite.f_GetFloat() == CIEEEFloat32Emu::fs_Inf());
+				DMibExpectTrue(InfiniteSum.f_GetFloat() == CIEEEFloat32Emu::fs_Inf());
+				DMibExpectTrue(InfiniteProduct.f_GetFloat() == CIEEEFloat32Emu::fs_Inf());
+			}
+
+			{
+				DMibTestPath("Internal exponent");
+				// The exponent of 2^(±2^40) cannot fit in the int32 used for fp32 exponents.
+				CIEEEFloat32Emu Power(fp64(double(int64(1) << 40)));
+
+				DMibExpectTrue(CIEEEFloat32Emu::fs_Two().f_Pow(Power) == CIEEEFloat32Emu::fs_Inf());
+				DMibExpectTrue(CIEEEFloat32Emu::fs_Two().f_Pow(-Power) == CIEEEFloat32Emu::fs_Zero());
+				DMibExpectTrue((-Power).f_Exp2() == CIEEEFloat32Emu::fs_Zero());
+			}
 		};
 		DMibTestSuite("Multiply")
 		{

@@ -509,6 +509,7 @@ namespace NMib::NNumeric
 
 		static inline_always CDataStorage fsp_IntegerDataToStorage(CUnsignedInteger _Data);
 		static DMibFloatInlineS TCFloat fsp_RoundAddend();
+		DMibFloatConstexpr TCFloat fp_GetQuietNaN() const;
 		inline_always void fp_SetIntegerData(CUnsignedInteger _Data);
 		inline_always CUnsignedInteger fp_GetIntegerData() const;
 		inline_always CUnsignedInteger fp_GetMaskedIntegerData() const;

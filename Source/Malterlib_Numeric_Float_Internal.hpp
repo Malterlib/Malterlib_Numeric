@@ -397,6 +397,9 @@ namespace NMib::NNumeric
 		)
 		noexcept
 	{
+		if (m_Mantissa == 0 && _Value.m_Mantissa == 0)
+			return true;
+
 		if (m_Sign != _Value.m_Sign)
 			return false;
 		if (m_Exponent != _Value.m_Exponent)
@@ -413,7 +416,10 @@ namespace NMib::NNumeric
 		else
 			return true;
 
-		if (MantissaDiff > (CMantissa(1) << _nBits) - CMantissa(1))
+		if (_nBits >= int(sizeof(CMantissa) * 8))
+			return true;
+
+		if (MantissaDiff > (CMantissa(1) << fg_Max(_nBits, 0)) - CMantissa(1))
 			return false;
 
 		return true;
@@ -443,8 +449,9 @@ namespace NMib::NNumeric
 			while (Mantissa > MaxMantissa)
 			{
 				++Exponent;
-				if (_nMantissaBits == mc_InternalMaxMantissaBits)
-					Mantissa >>= 1;
+
+				if (_nMantissaBits >= mc_InternalMaxMantissaBits)
+					Mantissa >>= 1; // Internal arithmetic truncates at full precision
 				else
 				{
 					++_nMantissaBits;
@@ -464,6 +471,13 @@ namespace NMib::NNumeric
 		constexpr CExponent c_MinExponent = -c_ExponentBias;
 		constexpr CExponent c_MaxExponent = (CExponent(1) << (aint)(mc_InternalExponentBits)) - c_ExponentBias;
 
+		// Give zero the minimum exponent so it sorts below every nonzero magnitude.
+		if (Mantissa == 0)
+		{
+			Exponent = c_MinExponent;
+			_nMantissaBits = 0;
+		}
+
 		if (Exponent < c_MinExponent)
 		{
 			Exponent = c_MinExponent;
@@ -476,19 +490,6 @@ namespace NMib::NNumeric
 			_nMantissaBits = mc_InternalMaxMantissaBits;
 			Mantissa = (CMantissa(1) << (aint)(mc_InternalMaxMantissaBits + 1)) - 1;
 		}
-
-		// For now lets round to nearest
-		/*
-		if (_Sign != CInteger(0))
-		{
-			if ((Mantissa & 1) != CMantissa(0))
-				--Mantissa;
-		}
-		else
-		{
-			if ((Mantissa & 1) != CMantissa(0))
-				++Mantissa;
-		}*/
 
 		m_Sign = _Sign;
 		m_Exponent = Exponent;
@@ -585,6 +586,21 @@ namespace NMib::NNumeric
 			CInternalFloat const &_Value
 		)
 	{
+		if (_Value.m_Mantissa == 0)
+		{
+			if (m_Mantissa == 0 && _Value.m_Sign == 0)
+				m_Sign = 0; // The sum of two zeros is negative only when both are negative
+
+			return;
+		}
+
+		if (m_Mantissa == 0)
+		{
+			*this = _Value;
+
+			return;
+		}
+
 		CInteger Sign0 = m_Sign;
 		CInteger Sign1 = _Value.m_Sign;
 		CExponent Exponent0 = m_Exponent;
@@ -601,83 +617,39 @@ namespace NMib::NNumeric
 			nMantissaBits = umint(mc_InternalMaxMantissaBits - 1);
 		}
 
-		CSignedMantissa Mantissa0 = MantissaGet0;
-		CSignedMantissa Mantissa1 = MantissaGet1;
+		bool const bFirstLarger = Exponent0 > Exponent1;
+		CExponent Exponent = bFirstLarger ? Exponent0 : Exponent1;
+		CInteger Sign = bFirstLarger ? Sign0 : Sign1;
+		CMantissa const Larger = bFirstLarger ? MantissaGet0 : MantissaGet1;
+		CMantissa Smaller = bFirstLarger ? MantissaGet1 : MantissaGet0;
 
-		if (Exponent0 > Exponent1)
-		{
-			umint Diff = fg_Convert<aint>(Exponent0 - Exponent1);
-			CSignedMantissa NewMantissa;
-			if (Diff > nMantissaBits)
-			{
-				if (Sign0 != 0)
-					NewMantissa = -Mantissa0;
-				else
-					NewMantissa = Mantissa0;
-			}
-			else
-			{
-				if (Sign0 != 0)
-					NewMantissa = -Mantissa0;
-				else
-					NewMantissa = Mantissa0;
+		CExponent const Diff = bFirstLarger ? CExponent(Exponent0 - Exponent1) : CExponent(Exponent1 - Exponent0);
 
-				if (Sign1 != 0)
-					NewMantissa -= (Mantissa1 >> Diff);
-				else
-					NewMantissa += (Mantissa1 >> Diff);
-			}
+		if (Diff > CExponent(nMantissaBits))
+			Smaller = 0;
+		else
+			Smaller >>= fg_Convert<umint>(Diff);
 
-			if (NewMantissa < 0)
-			{
-				NewMantissa = -NewMantissa;
-				Sign0 = 1;
-			}
-			else
-				Sign0 = 0;
+		// The carry can occupy the sign bit of a signed mantissa.
+		CMantissa NewMantissa;
 
-			if (NewMantissa == 0)
-				Exponent0 = 0;
-
-			f_SetAllRound(Sign0, Exponent0, NewMantissa, nMantissaBits);
-		}
+		if ((Sign0 != 0) == (Sign1 != 0))
+			NewMantissa = Larger + Smaller;
+		else if (Larger >= Smaller)
+			NewMantissa = Larger - Smaller;
 		else
 		{
-			umint Diff = fg_Convert<aint>(Exponent1 - Exponent0);
-			CSignedMantissa NewMantissa;
-			if (Diff > nMantissaBits)
-			{
-				if (Sign1 != 0)
-					NewMantissa = -Mantissa1;
-				else
-					NewMantissa = Mantissa1;
-			}
-			else
-			{
-				if (Sign1 != 0)
-					NewMantissa = -Mantissa1;
-				else
-					NewMantissa = Mantissa1;
-
-				if (Sign0 != 0)
-					NewMantissa -= (Mantissa0 >> Diff);
-				else
-					NewMantissa += (Mantissa0 >> Diff);
-			}
-
-			if (NewMantissa < 0)
-			{
-				NewMantissa = -NewMantissa;
-				Sign0 = 1;
-			}
-			else
-				Sign0 = 0;
-
-			if (NewMantissa == 0)
-				Exponent1 = 0;
-
-			f_SetAllRound(Sign0, Exponent1, NewMantissa, nMantissaBits);
+			NewMantissa = Smaller - Larger;
+			Sign = bFirstLarger ? Sign1 : Sign0;
 		}
+
+		if (NewMantissa == 0)
+		{
+			Exponent = 0;
+			Sign = 0;
+		}
+
+		f_SetAllRound(Sign, Exponent, NewMantissa, nMantissaBits);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -728,22 +700,13 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr void TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::CInternalFloat::f_Remainder()
 	{
-		if (m_Exponent > CExponent(m_MantissaBits + 1))
-		{
-			m_Exponent = 0;
-			m_Mantissa = 0;
-		}
+		if (m_Exponent >= CExponent(m_MantissaBits))
+			f_SetAllRound(m_Sign, CExponent(0), CMantissa(0), 0); // Keep the sign of an integral input
 		else
 		{
 			if (m_Exponent >= 0)
 			{
-				CMantissa Mask;
-				auto Bit = aint(m_MantissaBits) - (fg_Convert<aint>(m_Exponent) + 1);
-				if (Bit >= 0)
-					Mask = DMibBitRangeOne(0, m_MantissaBits - (fg_Convert<aint>(m_Exponent) + 1), CMantissa(1));
-				else
-					Mask = 0;
-				m_Mantissa &= Mask;
+				m_Mantissa &= DMibBitRangeOne(0, m_MantissaBits - (fg_Convert<aint>(m_Exponent) + 1), CMantissa(1));
 				m_Mantissa <<= fg_Convert<aint>((m_Exponent + 1));
 				if (m_Mantissa != 0)
 				{
@@ -755,7 +718,7 @@ namespace NMib::NNumeric
 					}
 				}
 				else
-					*this = TCFloat::fs_Zero();
+					f_SetAllRound(m_Sign, CExponent(0), CMantissa(0), 0);
 			}
 		}
 	}
@@ -767,7 +730,19 @@ namespace NMib::NNumeric
 		)
 		-> CSignedMantissa
 	{
-		aint Exp = fg_Convert<aint>(m_Exponent) - aint(m_MantissaBits);
+		o_bOverflow = false;
+
+		if (m_Exponent < 0)
+			return 0;
+
+		// The minimum signed integer is representable even though its magnitude exceeds the signed maximum.
+		constexpr aint c_HighestBit = sizeof(CMantissa) * 8 - 1;
+
+		if (m_Sign != 0 && m_Exponent == CExponent(c_HighestBit) && m_Mantissa == CMantissa(1) << m_MantissaBits)
+			return TCLimitsInt<CSignedMantissa>::mc_Min;
+
+		// Clamp before narrowing to aint so an overflowing exponent still triggers the overflow check.
+		aint Exp = fg_Convert<aint>(fg_Min(m_Exponent, CExponent(aint(sizeof(CMantissa) * 8)))) - aint(m_MantissaBits);
 		CSignedMantissa Sign = CSignedMantissa(1) - (m_Sign << 1);
 
 		if (Exp >= 0)
@@ -786,11 +761,7 @@ namespace NMib::NNumeric
 			return Ret * Sign;
 		}
 		else
-		{
-			if (-Exp > aint(m_MantissaBits + 1))
-				return 0;
 			return (m_Mantissa >> (-Exp)) * Sign;
-		}
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -801,12 +772,14 @@ namespace NMib::NNumeric
 	{
 		aint MantissaBits = sizeof(CSignedMantissa) * 8 - 2;
 		CInteger Sign = 0;
-		CSignedMantissa Mantissa = _Int;
-		if (Mantissa < 0)
+		CMantissa Mantissa = fg_Convert<CMantissa>(_Int);
+
+		if (_Int < 0)
 		{
-			Mantissa = -Mantissa;
+			Mantissa = CMantissa(0) - Mantissa; // The magnitude of the minimum signed integer requires an unsigned mantissa
 			Sign = 1;
 		}
+
 		CExponent Exponent;
 		if (Mantissa == 0)
 		{
@@ -816,7 +789,8 @@ namespace NMib::NNumeric
 		}
 		else
 		{
-			auto MinMantissa = CSignedMantissa(1) << (aint)(MantissaBits);
+			auto MinMantissa = CMantissa(1) << (aint)(MantissaBits);
+
 			while (Mantissa < MinMantissa)
 			{
 				--MantissaBits;
@@ -896,11 +870,14 @@ namespace NMib::NNumeric
 		CInteger Exponent;
 		if (m_Exponent > CExponent(TCLimitsInt<CInteger>::mc_Max))
 			Exponent = TCLimitsInt<CInteger>::mc_Max;
+		else if (m_Exponent < -CExponent(TCLimitsInt<CInteger>::mc_Max))
+			Exponent = -TCLimitsInt<CInteger>::mc_Max;
 		else
 			Exponent = CInteger(m_Exponent);
 		if (Mantissa == 0)
 			Exponent = 0;
 		Temp.f_SetAllRound(m_Sign, Exponent, Mantissa, MantissaBits - mc_MantissaBits);
+
 		return Temp;
 	}
 
@@ -1012,7 +989,6 @@ namespace NMib::NNumeric
 		CInternalFloat IntegerPart = *this;
 		CInternalFloat Temp = *this;
 
-		// This is the integer part
 		Temp.f_Remainder();
 
 		Temp.f_Mul(fs_LogE_2());
@@ -1045,7 +1021,8 @@ namespace NMib::NNumeric
 
 		bool bOverflow = false;
 		auto ExponentAdd = IntegerPart.f_ToInt(bOverflow);
-		Result.m_Exponent += fg_Convert<CExponent>(ExponentAdd);
+		// Cap the exponent increase beyond the output range to leave room for subsequent exponent arithmetic.
+		Result.m_Exponent += fg_Min(fg_Convert<CExponent>(ExponentAdd), CExponent(CExponent(1) << (mc_InternalExponentBits - 1)));
 
 		*this = Result;
 	}

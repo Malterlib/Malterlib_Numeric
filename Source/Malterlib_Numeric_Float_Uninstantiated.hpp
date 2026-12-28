@@ -92,7 +92,9 @@ namespace NMib::NNumeric
 
 		constexpr CLargestInteger c_ExponentBias = fg_PowerOfTwoMinusOne<CLargestInteger>(mc_ExponentBits - 1);
 		constexpr CLargestInteger c_ExponentMax = fg_PowerOfTwoMinusOne<CLargestInteger>(mc_ExponentBits) - c_ExponentBias;
-		constexpr CLargestInteger c_ExponentMaxNeg = -((CLargestInteger(1) << (uaint(sizeof(CInteger) * 8 - 2))) - CLargestInteger(1));
+
+		// This bound leaves room for exponent arithmetic in CInteger while retaining values that can round up to the smallest subnormal.
+		constexpr CLargestInteger c_ExponentMin = -(CLargestInteger(1) << (uaint(sizeof(CInteger) * 8 - 2)));
 
 		typename COtherFloat::CInteger OtherExponent;
 		typename COtherFloat::CInteger OtherMantissa;
@@ -113,12 +115,14 @@ namespace NMib::NNumeric
 				if (Exponent >= c_ExponentMax)
 				{
 					f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), 0);
+
 					return;
 				}
-				else if (Exponent < c_ExponentMaxNeg)
+				else if (Exponent < c_ExponentMin)
 				{
-					// Integer underflow
+					// Below half the smallest subnormal
 					f_SetAllBits(SignBits, 0, 0);
+
 					return;
 				}
 			}
@@ -127,46 +131,23 @@ namespace NMib::NNumeric
 				f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), 0);
 				return;
 			}
-			else if (Other.f_IsQNan())
+			else
 			{
-				CInteger Mask = 1;
-				if (uaint(COtherFloat::mc_MantissaBits) > uaint(mc_MantissaBits))
+				// Align the quiet bit at the top of the destination mantissa and retain the payload bits that fit.
+				CInteger Payload;
+
+				if constexpr (uaint(COtherFloat::mc_MantissaBits) > uaint(mc_MantissaBits))
 				{
-					uaint nBits = (uaint(COtherFloat::mc_MantissaBits) - uaint(mc_MantissaBits));
-					f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), (fg_Convert<CInteger>(Other.f_GetMantissaBits() >> nBits)) | Mask);
+					Payload = fg_Convert<CInteger>(Other.f_GetMantissaBits() >> (uaint(COtherFloat::mc_MantissaBits) - uaint(mc_MantissaBits)));
+
+					if (Payload == 0)
+						Payload = 1; // A zero mantissa would encode infinity. In a one-bit mantissa this also sets the quiet bit.
 				}
 				else
-				{
-					uaint nBits = (uaint(mc_MantissaBits) - uaint(COtherFloat::mc_MantissaBits));
-					f_SetAllBits
-						(
-							SignBits
-							, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits)
-							, (fg_Convert<CInteger>((Other.f_GetMantissaBits() & ~(typename COtherFloat::CInteger(1))) << nBits)) | Mask
-						)
-					;
-				}
-				return;
-			}
-			else if (Other.f_IsSNan())
-			{
-				CInteger Mask = 1;
-				if (uaint(COtherFloat::mc_MantissaBits) > uaint(mc_MantissaBits))
-				{
-					uaint nBits = (uaint(COtherFloat::mc_MantissaBits) - uaint(mc_MantissaBits));
-					f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), (fg_Convert<CInteger>(Other.f_GetMantissaBits() >> nBits)) | Mask);
-				}
-				else
-				{
-					uaint nBits = (uaint(mc_MantissaBits) - uaint(COtherFloat::mc_MantissaBits));
-					f_SetAllBits
-						(
-							SignBits
-							, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits)
-							, (fg_Convert<CInteger>((Other.f_GetMantissaBits() & ~(typename COtherFloat::CInteger(1))) << nBits)) | Mask
-						)
-					;
-				}
+					Payload = fg_Convert<CInteger>(Other.f_GetMantissaBits()) << (uaint(mc_MantissaBits) - uaint(COtherFloat::mc_MantissaBits));
+
+				f_SetAllBits(SignBits, fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits), Payload);
+
 				return;
 			}
 		}
@@ -177,14 +158,16 @@ namespace NMib::NNumeric
 			uaint nBitsLost = 0;
 			if constexpr (uaint(COtherFloat::mc_MantissaBits) > uaint(sizeof(CDoubleInteger) * 8 - 1))
 				nBitsLost = uaint(COtherFloat::mc_MantissaBits) - uaint(sizeof(CDoubleInteger) * 8 - 1);
-			f_SetAllRound
-				(
-					fg_Convert<CInteger>(Other.f_GetSignBits())
-					, fg_Convert<CInteger>(OtherExponent)
-					, fg_Convert<CDoubleUnsignedInteger>((OtherMantissa >> nBitsLost))
-					, nBits - nBitsLost
-				)
-			;
+
+			CDoubleUnsignedInteger Mantissa = fg_Convert<CDoubleUnsignedInteger>(OtherMantissa >> nBitsLost);
+
+			if constexpr (uaint(COtherFloat::mc_MantissaBits) > uaint(sizeof(CDoubleInteger) * 8 - 1))
+			{
+				if (typename COtherFloat::CInteger((OtherMantissa >> nBitsLost) << nBitsLost) != OtherMantissa)
+					Mantissa |= CDoubleUnsignedInteger(1); // A nonzero discarded tail distinguishes a value above halfway from a tie
+			}
+
+			f_SetAllRound(fg_Convert<CInteger>(Other.f_GetSignBits()), fg_Convert<CInteger>(OtherExponent), Mantissa, nBits - nBitsLost);
 		}
 		else
 		{

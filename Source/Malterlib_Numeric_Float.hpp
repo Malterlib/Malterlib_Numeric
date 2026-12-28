@@ -157,9 +157,8 @@ namespace NMib::NNumeric
 			(
 				[]
 				{
-					constexpr CInteger c_ExponentBias = (CInteger(1) << (aint)(mc_ExponentBits - 1)) - CInteger(1);
+					TCFloat Temp = fs_FromInt(CInteger(1) << (aint)(mc_ExponentBits - 1));
 
-					TCFloat Temp = fs_FromInt((CInteger(1) << (aint)(mc_ExponentBits)) - c_ExponentBias - CInteger(1));
 					return Temp.fp_GetIntegerData();
 				}()
 				, EConstexprInitialization_Force
@@ -785,11 +784,12 @@ namespace NMib::NNumeric
 
 		if (Exponent < c_MinExponent)
 		{
-			aint Diff = fg_Convert<aint>(c_MinExponent - Exponent);
+			// Clamp before narrowing to aint. Any larger gap shifts out the entire mantissa.
+			aint Diff = fg_Convert<aint>(fg_Min(CInteger(c_MinExponent - Exponent), fg_Convert<CInteger>(aint(sizeof(CDoubleInteger) * 8))));
 			Exponent = c_MinExponent - 1;
 			ToShift += Diff;
 
-			if (Diff >= sizeof(CDoubleInteger) * 8 || ToShift >= sizeof(CDoubleInteger) * 8)
+			if (Diff >= aint(sizeof(CDoubleInteger) * 8) || ToShift > aint(sizeof(CDoubleInteger) * 8))
 			{
 				ToShift = -1;
 				Mantissa = 0;
@@ -808,18 +808,13 @@ namespace NMib::NNumeric
 		// For now lets round to nearest
 
 		constexpr CDoubleUnsignedInteger c_MaxMantissa = (CDoubleUnsignedInteger(1) << ((aint)(mc_MantissaBits + 1))) - 1;
-		constexpr CDoubleUnsignedInteger c_Mask3{3};
-		constexpr CDoubleUnsignedInteger c_Mask1{1};
 		if (ToShift > 0)
 		{
-			CDoubleUnsignedInteger const ExpectedRound = c_Mask3 << (ToShift - 1);
-			CDoubleUnsignedInteger const ExpectedRound2 = c_Mask1 << (ToShift - 1);
-			CDoubleUnsignedInteger const RoundMask = ToShift + 1 >= sizeof(CDoubleUnsignedInteger) * 8 ? 0 : (CDoubleUnsignedInteger(1) << ((aint)(ToShift + 1))) - 1;
-			CDoubleUnsignedInteger const RoundMask2 = ToShift >= sizeof(CDoubleUnsignedInteger) * 8 ? 0 : (CDoubleUnsignedInteger(1) << ((aint)(ToShift))) - 1;
-			CDoubleUnsignedInteger const MantiMask = _Mantissa & RoundMask;
-			CDoubleUnsignedInteger const MantiMask2 = _Mantissa & RoundMask2;
+			// Adding the low retained bit breaks an exact tie in favor of the even mantissa.
+			CDoubleUnsignedInteger const Half = CDoubleUnsignedInteger(1) << (ToShift - 1);
+			CDoubleUnsignedInteger const ShiftedOut = _Mantissa & (Half | (Half - CDoubleUnsignedInteger(1)));
 
-			if ((MantiMask == ExpectedRound || MantiMask2 > ExpectedRound2))
+			if (ShiftedOut + (Mantissa & CDoubleUnsignedInteger(1)) > Half)
 			{
 				++Mantissa;
 				if (Mantissa > c_MaxMantissa)
@@ -859,10 +854,13 @@ namespace NMib::NNumeric
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatInlineS bool TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_IsSNan() const
 	{
-		return f_GetExponentBits() == fg_PowerOfTwoMinusOne<CInteger>(mc_ExponentBits)
-			&& f_GetMantissaBits() != 0
-			&& ((f_GetMantissaBits() & (CInteger(1) << (aint)(mc_MantissaBits - 1))) == 0)
-		;
+		static constexpr CUnsignedInteger c_Exponent = fg_PowerOfTwoMinusOne<CUnsignedInteger>(mc_ExponentBits) << aint(mc_ExponentBitPos);
+		static constexpr CUnsignedInteger c_ExponentAndQuiet = c_Exponent | (CUnsignedInteger(1) << aint(mc_MantissaBits - 1));
+		static constexpr CUnsignedInteger c_Mantissa = (CUnsignedInteger(1) << aint(mc_MantissaBits)) - CUnsignedInteger(1);
+
+		CUnsignedInteger const Bits = fp_GetIntegerData();
+
+		return (Bits & c_ExponentAndQuiet) == c_Exponent && (Bits & c_Mantissa) != CUnsignedInteger(0);
 	}
 
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
@@ -1614,19 +1612,26 @@ namespace NMib::NNumeric
 	||______________________________________________________________________________________________||
 	\************************************************************************************************/
 
+	// The input must be a NaN. Quiet it without changing its sign or payload.
+	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
+	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::fp_GetQuietNaN() const -> TCFloat
+	{
+		TCFloat NaN = *this;
+		NaN.f_SetMantissaBits(NaN.f_GetMantissaBits() | (CInteger(1) << aint(mc_MantissaBits - 1)));
+
+		return NaN;
+	}
+
 	template <aint t_SignBits, aint t_ExponentBits, aint t_MantissaBits, aint t_PaddingBits, typename t_CImplicitFloat, bool t_bDummyOptimize, typename t_CIntegerStorage>
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_ExpN() const -> TCFloat
 	{
 		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
-
+			return fp_GetQuietNaN();
+		if (f_IsInfinity())
+			return f_GetSignBits() != 0 ? fs_Zero() : fs_Inf();
 		if (*this > fs_MaxExponent())
 			return fs_Inf();
+
 		CInternalFloat Temp = *this;
 		Temp.f_ExpN();
 		return Temp.f_GetFloat();
@@ -1666,14 +1671,12 @@ namespace NMib::NNumeric
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Exp10() const -> TCFloat
 	{
 		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
+			return fp_GetQuietNaN();
+		if (f_IsInfinity())
+			return f_GetSignBits() != 0 ? fs_Zero() : fs_Inf();
 		if (*this > fs_MaxExponent())
 			return fs_Inf();
+
 		CInternalFloat Temp = *this;
 		Temp.f_Exp10();
 		return Temp.f_GetFloat();
@@ -1713,12 +1716,9 @@ namespace NMib::NNumeric
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Exp2() const -> TCFloat
 	{
 		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
+			return fp_GetQuietNaN();
+		if (f_IsInfinity())
+			return f_GetSignBits() != 0 ? fs_Zero() : fs_Inf();
 		if (*this > fs_MaxExponent())
 			return fs_Inf();
 
@@ -1881,36 +1881,27 @@ namespace NMib::NNumeric
 	DMibFloatConstexpr auto TCFloat<t_SignBits, t_ExponentBits, t_MantissaBits, t_PaddingBits, t_CImplicitFloat, t_bDummyOptimize, t_CIntegerStorage>::f_Pow(TCFloat const &_Power) const
 		-> TCFloat
 	{
+		// The identities x^0 = 1 and 1^x = 1 apply to quiet NaNs. A signaling NaN takes precedence.
 		if (_Power == fs_Zero())
-			return fs_One();
-		if (f_IsNan())
-		{
-			auto Sign = f_GetSignBits();
-			if (_Power.f_IsNan())
-				Sign = _Power.f_GetSignBits();
-			if (Sign)
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
-		if (f_IsNan())
-		{
-			if (f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
-		}
+			return f_IsSNan() ? fp_GetQuietNaN() : fs_One();
 		if (*this == fs_One())
-			return fs_One();
+			return _Power.f_IsSNan() ? _Power.fp_GetQuietNaN() : fs_One();
+		if (_Power.f_IsNan())
+			return _Power.fp_GetQuietNaN();
+		if (f_IsNan())
+			return fp_GetQuietNaN();
 		if (_Power == fs_One())
 			return *this;
-		if (_Power.f_IsNan())
+		if (_Power.f_IsInfinity())
 		{
-			if (_Power.f_GetSignBits())
-				return fs_NegQNan();
-			else
-				return fs_QNan();
+			TCFloat const Magnitude = f_Abs();
+
+			if (Magnitude == fs_One())
+				return fs_One();
+
+			return (Magnitude > fs_One()) == (_Power > fs_Zero()) ? fs_Inf() : fs_Zero();
 		}
+
 		CInternalFloat Temp = *this;
 		CInternalFloat Power = _Power;
 		auto NewSign = 0;
